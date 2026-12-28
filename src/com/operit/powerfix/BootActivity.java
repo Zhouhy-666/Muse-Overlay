@@ -3,6 +3,7 @@ package com.operit.powerfix;
 import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.Activity;
 import android.app.ActivityManager;
+import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.ActivityNotFoundException;
 import android.content.ComponentName;
@@ -18,6 +19,7 @@ import android.view.View;
 import android.view.accessibility.AccessibilityManager;
 import android.widget.Button;
 import android.widget.ImageView;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
@@ -35,16 +37,21 @@ public final class BootActivity extends Activity {
     private XiaoAiRelay relay;
     private ScrollView scroll;
     private ScrollView extensions;
+    private UiMotion.Host transitionHost;
+    private boolean selectedExtra,pageInitialized;
+    private int motionEpoch;
+    private View revealView;
     private ExtensionPanel extensionPanel;
     private Button wakeTab, extensionTab;
     private LinearLayout intro, controls, computer, advanced, voice, voiceCard;
     private TextView title, description, assistant, power, result, restriction, serviceHint, pulseResult, access, actionHint;
     private Button apply, backToStatus, managePairing;
-    private Button shortcutHelp,googleLock,googlePopup,selfPopup,checkPermissions;
+    private Button shortcutHelp,assistantLock,assistantPopup,checkPermissions;
     private TextView permissionInfo;
-    private LinearLayout wakeChecks;
+    private LinearLayout wakeChecks, bottomSettings;
     private WirelessAdbSetup permissionReader;
     private boolean checkedOnce;
+    private String permissionOwner = "";
     private boolean applying;
     private boolean showingPairing;
     private boolean resumed;
@@ -54,6 +61,11 @@ public final class BootActivity extends Activity {
     private boolean managingPairing;
 
     @Override
+    protected void attachBaseContext(Context base) {
+        super.attachBaseContext(ThemeSettings.override(base));
+    }
+
+    @Override
     public void onCreate(Bundle state) {
         super.onCreate(state);
         VoicePanel.retireLocalWake(this);
@@ -61,27 +73,34 @@ public final class BootActivity extends Activity {
         setup = PairingSetup.get(this);
         managingPairing = state != null && state.getBoolean("managing_pairing");
         scroll = new ScrollView(this);
+        scroll.setBackgroundColor(ui.page);
         scroll.setFillViewport(true);
         LinearLayout page = ui.column(null, 0);
         page.setFocusableInTouchMode(true);
         if (Build.VERSION.SDK_INT >= 26) {
             page.setDefaultFocusHighlightEnabled(false);
         }
-        int side = ui.dp(Math.max(ui.compact ? 12 : 18,
+        int side = ui.dp(Math.max(ui.compact ? 12 : 12,
                 (getResources().getConfiguration().screenWidthDp - 520) / 2));
-        page.setPadding(side, ui.dp(ui.compact ? 2 : 10), side, ui.dp(26));
+        page.setPadding(side, ui.dp(ui.compact ? 2 : 24), side, ui.dp(26));
         scroll.addView(page);
         LinearLayout root = ui.column(null, 0);
-        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        transitionHost=new UiMotion.Host(this);
+        transitionHost.setBackgroundColor(ui.page);
+        transitionHost.setClipChildren(true);
+        transitionHost.setClipToPadding(true);
+        root.addView(transitionHost,new LinearLayout.LayoutParams(-1,0,1));
+        transitionHost.addView(scroll,new FrameLayout.LayoutParams(-1,-1));
         extensions = new ScrollView(this);
-        root.addView(extensions, new LinearLayout.LayoutParams(-1, 0, 1));
+        extensions.setBackgroundColor(ui.page);
+        transitionHost.addView(extensions,new FrameLayout.LayoutParams(-1,-1));
         LinearLayout extra = ui.column(null, 0);
         extra.setPadding(side, ui.dp(18), side, ui.dp(26));
         extensions.addView(extra);
         extensionPanel = new ExtensionPanel(this, ui, extra);
         ui.divider(root, 0);
         LinearLayout nav = ui.row(root, 0);
-        nav.setPadding(side, ui.dp(7), side, ui.dp(7));
+        nav.setPadding(side, 0, side, 0);
         wakeTab = tab(nav, "助手唤醒", false);
         extensionTab = tab(nav, "扩展功能", true);
         setContentView(root);
@@ -105,8 +124,8 @@ public final class BootActivity extends Activity {
         buildStatus(state);
         buildPreferences(state);
         // Looking up Google's native capabilities must not require ADB pairing.
-        voiceCard = ui.panel(controls, 14);
-        voice = ui.disclosure(voiceCard, "Hey Google 与 Voice Match",
+        voiceCard = ui.panel(controls, 16);
+        voice = ui.disclosure(voiceCard,"Hey Google 与 Voice Match",PowerFixUi.SettingIcon.VOICE,true,
                 state != null && state.getBoolean(VOICE), () -> voicePanel.refresh());
         voicePanel = new VoicePanel(this, ui, voice);
         updateVoiceCard();
@@ -121,19 +140,81 @@ public final class BootActivity extends Activity {
     }
 
     private void selectPage(boolean extra) {
-        scroll.setVisibility(extra ? View.GONE : View.VISIBLE);
-        extensions.setVisibility(extra ? View.VISIBLE : View.GONE);
+        if(pageInitialized && extra==selectedExtra) {
+            if(extra && !transitionHost.blocked()) extensionPanel.refresh();
+            return;
+        }
+        boolean animate=pageInitialized && resumed && UiMotion.allowed(transitionHost);
+        finishMotion();
+        selectedExtra=extra;
+        pageInitialized=true;
         for (Button button : new Button[]{wakeTab, extensionTab}) {
             boolean active = (button == extensionTab) == extra;
-            button.setSelected(active);
-            button.setTextColor(active ? ui.primary : ui.secondary);
-            button.setBackground(ui.round(active ? ui.tonal : ui.page, 22));
+            ui.navigation(button,active, button == extensionTab ? R.drawable.ic_setting_sliders : R.drawable.ic_setting_power);
         }
+        // The target route is already selected. Hide the previous page before drawing
+        // or refreshing the incoming page; INVISIBLE retains layout but draws nothing.
+        settleVisiblePage();
         if (extra) extensionPanel.refresh();
+        if(!animate) return;
+        View incoming=extra?extensions:scroll;
+        // No stacking reorder or extra layout: the other page is already invisible.
+        blockMotion();
+        final int epoch=motionEpoch;
+        float direction=extra?1f:-1f;
+        UiMotion.enter(incoming,direction*ui.dp(20),UiMotionPolicy.TAB_MS,() -> {
+            if(epoch==motionEpoch) finishMotion();
+        });
+    }
+
+    private void blockMotion() {
+        transitionHost.blocked(true);
+        scroll.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        extensions.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        // The navigation stays interactive: a new tab request cancels this motion
+        // and immediately commits the newest route. Only moving page content is gated.
+    }
+
+    private void settleVisiblePage() {
+        boolean extensionVisible=UiMotionPolicy.visiblePageMask(selectedExtra)==UiMotionPolicy.EXTENSION_PAGE;
+        View incoming=extensionVisible?extensions:scroll;
+        View hidden=extensionVisible?scroll:extensions;
+        // Absolutely one visible screen at a time, including during cancellation.
+        hidden.setVisibility(View.INVISIBLE);
+        hidden.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        incoming.setVisibility(View.VISIBLE);
+        incoming.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+        transitionHost.blocked(false);
+        wakeTab.setEnabled(true);
+        extensionTab.setEnabled(true);
+    }
+
+    private void finishMotion() {
+        motionEpoch++;
+        UiMotion.reset(scroll);
+        UiMotion.reset(extensions);
+        UiMotion.reset(revealView);
+        revealView=null;
+        settleVisiblePage();
+    }
+
+    private void revealPairingChange(boolean entering) {
+        if(!resumed || selectedExtra || !UiMotion.allowed(transitionHost) || transitionHost.blocked()) return;
+        View target=entering?pairing.rootView():controls;
+        if(target.getVisibility()!=View.VISIBLE)return;
+        int widthDp=Math.round(transitionHost.getWidth()/getResources().getDisplayMetrics().density);
+        int travelDp=UiMotionPolicy.revealTravelDp(widthDp);
+        if(travelDp<=0)return;
+        revealView=target;
+        blockMotion();
+        final int epoch=++motionEpoch;
+        UiMotion.enter(target,(entering?1f:-1f)*ui.dp(travelDp),UiMotionPolicy.subpageDuration(entering),() -> {
+            if(epoch==motionEpoch) finishMotion();
+        });
     }
 
     @Override public void onBackPressed() {
-        if (extensions.getVisibility() == View.VISIBLE) selectPage(false);
+        if (selectedExtra) selectPage(false);
         else super.onBackPressed();
     }
 
@@ -141,8 +222,8 @@ public final class BootActivity extends Activity {
         LinearLayout bar = ui.row(page, 0);
         ImageView logo = new ImageView(this);
         logo.setImageResource(R.drawable.ic);
-        bar.addView(logo, new LinearLayout.LayoutParams(ui.dp(34), ui.dp(34)));
-        TextView brand = ui.title(bar, "PowerFix", 21, 0);
+        bar.addView(logo, new LinearLayout.LayoutParams(ui.dp(32), ui.dp(32)));
+        TextView brand = ui.text(bar, "PowerFix", ui.compact ? 24 : 30, ui.ink, 0);
         brand.setPadding(ui.dp(10), 0, 0, 0);
         ui.stretch(brand);
         Button guide = ui.link(bar, "使用指南", () -> {
@@ -151,30 +232,25 @@ public final class BootActivity extends Activity {
             }
         });
         guide.setLayoutParams(new LinearLayout.LayoutParams(-2, -2));
-        intro = ui.row(page, ui.compact ? 2 : 8);
-        LinearLayout copy = ui.column(intro, 0);
-        ui.stretch(copy);
-        title = ui.title(copy, "", ui.compact ? 21 : 24, 0);
-        description = ui.body(copy, "", 8);
-        if (!ui.compact && getResources().getConfiguration().screenWidthDp >= 340
-                && getResources().getConfiguration().fontScale < 1.3f) {
-            ImageView picture = new ImageView(this);
-            picture.setImageResource(R.drawable.ic_side_key);
-            intro.addView(picture, new LinearLayout.LayoutParams(ui.dp(68), ui.dp(66)));
-        }
+        intro = ui.panel(page, ui.compact ? 3 : 16);
+        title = ui.title(intro, "", ui.compact ? 20 : 20, 0);
+        description = ui.body(intro, "", 7);
     }
 
     private void buildStatus(Bundle state) {
-        LinearLayout panel = ui.panel(controls, 14);
-        ui.section(panel, "唤醒方式");
-        power = setting(panel, "长按电源键");
-        assistant = setting(panel, "数字助理");
+        ui.groupTitle(controls,"唤醒方式");
+        LinearLayout panel=ui.panel(controls,8);
+        power = setting(panel,"长按电源键",PowerFixUi.SettingIcon.POWER,true);
+        assistant = ui.settingLink(panel,"选择系统默认数字助理",PowerFixUi.SettingIcon.ASSISTANT,this::openAssistantSettings);
+        ui.body(panel,"电源键、小爱转接和息屏补救跟随系统选择。更换助理后无需重新配对。",5);
         if(PowerFixSettings.isXiaomi()) {
-            shortcutHelp=ui.link(panel,"关闭「长按电源键唤醒小爱」",this::openPowerShortcut);
-            ui.body(panel,"请关闭小爱的电源键唤醒，避免按键冲突。要用小爱转接，请保留「语音唤醒」。",0);
+            shortcutHelp=ui.systemRow(panel,"关闭「长按电源键唤醒小爱」",PowerFixUi.SettingIcon.POWER_OFF,true,this::openPowerShortcut);
+            ui.body(panel,"使用其他助理时，请关闭小爱的电源键唤醒。要用小爱转接，请保留「语音唤醒」。",0);
         }
         if (XiaoAiRelay.supported()) {
-            relay = new XiaoAiRelay(this, ui, panel, this::refresh);
+            LinearLayout relayPanel = ui.panel(controls, 13);
+            ui.iconSection(relayPanel,"语音与手势",PowerFixUi.SettingIcon.WAVE,true);
+            relay = new XiaoAiRelay(this, ui, relayPanel, this::refresh);
             if (state != null) {
                 relay.select(state.getBoolean(RELAY, relay.selected()));
                 relay.selectCircle(state.getBoolean("circle_choice",relay.circleSelected()));
@@ -183,53 +259,53 @@ public final class BootActivity extends Activity {
             else if (setup.relayMode()) relay.select(XiaoAiRelay.voiceEnabled(this));
         }
         if (PowerFixSettings.isXiaomi()) {
-            LinearLayout lock = ui.disclosure(panel,"息屏唤醒",false);
-            ui.body(lock,"长按电源键有声音却没有浮窗？请为 Google 允许「锁屏显示」，再到 Gemini 设置里开启「在锁屏状态下使用 Gemini」。",0);
-            ui.external(lock,"打开 Google 锁屏显示权限",this::openLockPermission);
-            ui.external(lock,"打开 Gemini",() -> ContactPicker.openGemini(this));
+            LinearLayout lock = ui.disclosure(ui.panel(controls,12),"息屏唤醒",PowerFixUi.SettingIcon.MOON,true,false);
+            ui.body(lock,"长按电源键有声音却没有浮窗？请为当前助理允许「锁屏显示」，并在助理应用中开启锁屏使用。部分助理需要先解锁。",0);
+            ui.systemRow(lock,"打开当前助理锁屏显示权限",PowerFixUi.SettingIcon.LOCK,false,this::openLockPermission);
             if (relay!=null && PowerFixSettings.isHyperOs()) {
                 relay.addLockOption(lock);
                 if(state!=null) relay.selectLock(state.getBoolean("wake_lock_choice",relay.lockSelected()));
             }
-            ui.body(lock,"锁屏上可能显示回答。涉及个人信息的请求仍可能要求解锁。手机 MCP 保持暂停。",6);
+            ui.body(lock,"锁屏上可能显示回答。涉及个人信息的请求仍可能要求解锁。",6);
         }
-        actionHint = ui.feedback(panel);
-        result = ui.feedback(panel);
-        apply = ui.primary(panel, "应用设置", this::applySettings);
+        actionHint = ui.feedback(controls);
+        result = ui.feedback(controls);
+        apply = ui.primary(controls, "应用设置", this::applySettings);
+        ui.startActionIcon(apply,PowerFixUi.SettingIcon.SETTINGS);
+        bottomSettings=ui.panel(controls,12);
         if(PowerFixSettings.isXiaomi()) buildWakeChecks();
     }
 
     private void buildWakeChecks() {
-        LinearLayout card=ui.panel(controls,14);
-        LinearLayout body=ui.disclosure(card,"唤醒权限检查",false);
+        LinearLayout body=ui.disclosure(bottomSettings,"唤醒权限检查",PowerFixUi.SettingIcon.SHIELD_CHECK,true,false);
         wakeChecks=body;
         if(XiaoAiRelay.supported() && PowerFixSettings.canChooseDefault(this)) {
-            checkPermissions=ui.link(body,"检查锁屏与后台弹出权限",this::inspectWakePermissions);
+            checkPermissions=ui.systemRow(body,"检查锁屏与后台弹出权限",PowerFixUi.SettingIcon.WINDOW,false,this::inspectWakePermissions);
             permissionInfo=ui.feedback(body);
-            ui.body(body,"用已配对的本机无线调试只读检查下方三项。也可直接点各项去设置。",4);
+            ui.body(body,"用已配对的本机无线调试只读检查下方权限。也可直接点各项去设置。",4);
         }
-        googleLock=ui.link(body,"",this::openLockPermission);
-        ui.body(body,"锁屏时只有声音、看不到 Gemini，先检查此项。",0);
-        googlePopup=ui.link(body,"",this::openLockPermission);
-        ui.body(body,"允许 Google 从后台显示助手界面。",0);
-        selfPopup=ui.link(body,"",() -> openAppPermissions(getPackageName()));
-        ui.body(body,"手机 MCP 切换应用时需要。只用电源键唤醒可跳过。",0);
+        assistantLock=ui.systemRow(body,"",PowerFixUi.SettingIcon.LOCK,false,this::openLockPermission);
+        ui.body(body,"锁屏时只有声音、看不到助理，先检查此项。",0);
+        assistantPopup=ui.systemRow(body,"",PowerFixUi.SettingIcon.WINDOW,false,this::openLockPermission);
+        ui.body(body,"允许当前助理从后台显示界面。",0);
+
         showPermissionResults(null);
-        ui.divider(body,12);
-        ui.external(body,"后台自启动 · Google 和 PowerFix",this::openBackgroundAutostartSettings);
-        ui.body(body,"在自启动列表中核对两项。要开机恢复脚本或 MCP，请允许 PowerFix。",0);
-        ui.external(body,"Google 省电策略",this::openGoogleAppInfo);
+        ui.settingsDivider(body,false,9);
+        ui.systemRow(body,"后台自启动 · 当前助理和 PowerFix",PowerFixUi.SettingIcon.AUTOSTART,false,this::openBackgroundAutostartSettings);
+        ui.body(body,"要开机恢复唤醒脚本，请允许 PowerFix。",0);
+        ui.systemRow(body,"当前助理省电策略",PowerFixUi.SettingIcon.BATTERY,false,this::openAssistantAppInfo);
         ui.body(body,"切换应用后经常唤不出助手，可在应用信息中将省电策略设为「无限制」。",0);
-        ui.external(body,"Gemini 锁屏设置",() -> ContactPicker.openGemini(this));
-        ui.body(body,"打开 Gemini 后，进入设置 → 在锁屏状态下使用 Gemini。",0);
     }
 
     private void showPermissionResults(String output) {
-        ui.permissionButton(googleLock,"Google · 锁屏显示",WakePermissionRules.value(output,false,10020));
-        ui.permissionButton(googlePopup,"Google · 后台弹出界面",WakePermissionRules.value(output,false,10021));
-        Boolean self=WakePermissionRules.value(output,true,10021);
-        ui.permissionButton(selfPopup,"PowerFix · 后台弹出界面",self);
-        extensionPanel.backgroundStatus(self);
+        permissionOwner=PowerFixSettings.assistantPackage(this);
+        String label=permissionOwner.isEmpty() ? "当前助理" : PowerFixSettings.assistantLabel(this);
+        Boolean lock=WakePermissionRules.value(output,10020), popup=WakePermissionRules.value(output,10021);
+        ui.permissionButton(assistantLock,label+" · 锁屏显示",lock);
+        ui.permissionButton(assistantPopup,label+" · 后台弹出界面",popup);
+        int pending=(Boolean.FALSE.equals(lock)?1:0)+(Boolean.FALSE.equals(popup)?1:0);
+        String summary=lock==null || popup==null?"待检查":(pending==0?"锁屏及弹出已核对":pending+" 项待处理");
+        ui.disclosureSummary(wakeChecks,"唤醒权限检查",summary);
     }
 
     private void inspectWakePermissions() {
@@ -241,6 +317,7 @@ public final class BootActivity extends Activity {
         }
         WirelessAdbSetup reader=new WirelessAdbSetup(false,true);
         permissionReader=reader;
+        String owner=permissionOwner;
         checkPermissions.setEnabled(false);
         ui.show(permissionInfo,"正在读取权限状态…",ui.secondary);
         Context app=getApplicationContext();
@@ -253,6 +330,12 @@ public final class BootActivity extends Activity {
                 if(isDestroyed() || isFinishing() || permissionReader!=reader) return;
                 permissionReader=null;
                 checkPermissions.setEnabled(true);
+                if (!owner.equals(PowerFixSettings.assistantPackage(this))) {
+                    checkedOnce=false;
+                    showPermissionResults(null);
+                    ui.show(permissionInfo,"默认助理已变化，请重新核对权限。",ui.secondary);
+                    return;
+                }
                 checkedOnce=output!=null;
                 showPermissionResults(output);
                 ui.show(permissionInfo,output==null ? "未能读取，请点各项去系统核对。"
@@ -261,20 +344,23 @@ public final class BootActivity extends Activity {
         },"PowerFixPermissionCheck").start();
     }
 
-    private TextView setting(LinearLayout parent, String label) {
-        LinearLayout row = ui.row(parent, 0);
-        row.setMinimumHeight(ui.dp(39));
-        ui.stretch(ui.text(row, label, 15, ui.secondary, 0));
-        TextView value = ui.text(row, "", 15, ui.success, 0);
+    private TextView setting(LinearLayout parent,String label,PowerFixUi.SettingIcon icon,boolean large) {
+        boolean stacked=getResources().getConfiguration().fontScale>1.3f;
+        LinearLayout row = stacked?ui.column(parent,0):ui.row(parent,0);
+        row.setMinimumHeight(ui.dp(56));
+        TextView labelView=ui.text(row,label,17,ui.ink,0);
+        ui.startIcon(labelView,icon,large);
+        if(!stacked) ui.stretch(labelView);
+        TextView value = ui.text(row, "", 14, ui.status, 0);
         value.setGravity(Gravity.END);
-        ui.stretch(value);
+        if(!stacked) ui.stretch(value);
+        else value.setGravity(Gravity.START);
         return value;
     }
 
     private void buildPreferences(Bundle state) {
-        LinearLayout repair = ui.panel(controls, 16);
-        ui.section(repair, "后台维护");
-        Switch automatic = ui.toggle(repair, "自动修复", Maintenance.isEnabled(this));
+        LinearLayout repair = ui.disclosure(bottomSettings,"后台维护",PowerFixUi.SettingIcon.MAINTENANCE_GROUP,true,true);
+        Switch automatic = ui.toggle(repair,"自动修复",PowerFixUi.SettingIcon.MAINTENANCE,false, Maintenance.isEnabled(this));
         automatic.setOnCheckedChangeListener((view, enabled) -> {
             Maintenance.setEnabled(this, enabled);
             observer.update();
@@ -286,17 +372,20 @@ public final class BootActivity extends Activity {
         ui.body(repair, "开机时检查设置，之后约每 15 分钟复查。", 0);
         restriction = ui.feedback(repair);
         if (PowerFixSettings.isXiaomi()) {
-            ui.external(repair, "允许后台自启动", this::openBackgroundAutostartSettings);
+            ui.systemRow(repair,"允许后台自启动",PowerFixUi.SettingIcon.AUTOSTART,false, this::openBackgroundAutostartSettings);
         }
-        LinearLayout more = ui.panel(controls, 16);
-        advanced = ui.disclosure(more, "进阶选项", state != null && state.getBoolean(ADVANCED));
+        advanced = ui.disclosure(bottomSettings,"进阶选项",PowerFixUi.SettingIcon.SLIDERS,true, state != null && state.getBoolean(ADVANCED));
+        ui.section(advanced,"外观");
+        Button appearance=ui.settingRow(advanced,"界面外观 · "+ThemeSettings.label(this),PowerFixUi.SettingIcon.SETTINGS,false,this::chooseAppearance);
+        ui.endIcon(appearance,R.drawable.ic_chevron);
+        ui.settingsDivider(advanced,false,8);
         ui.section(advanced, "权限与配对");
-        access = setting(advanced, "写入系统设置");
+        access = setting(advanced,"写入系统设置",PowerFixUi.SettingIcon.WRITE,false);
         serviceHint = ui.body(advanced, "", 4);
         ui.body(advanced, "亮屏解锁时按变化修复，响应可达毫秒级，减少轮询开销。息屏暂停。", 6);
-        ui.external(advanced, "打开无障碍设置", this::openAccessibilitySettings);
+        ui.systemRow(advanced,"打开无障碍设置",PowerFixUi.SettingIcon.ACCESSIBILITY,false, this::openAccessibilitySettings);
         if (Build.VERSION.SDK_INT >= 30) {
-            managePairing = ui.link(advanced, "无线调试配对", () -> {
+            managePairing = ui.settingRow(advanced,"无线调试配对",PowerFixUi.SettingIcon.PAIR,false, () -> {
                 managingPairing = true;
                 setup.resetScreen();
                 setup.setRelay(relay != null && relay.requested());
@@ -305,7 +394,7 @@ public final class BootActivity extends Activity {
             });
         }
         ui.divider(advanced, 8);
-        Switch haptic = ui.toggle(advanced, "唤醒轻振", WakeFeedback.enabled(this));
+        Switch haptic = ui.toggle(advanced,"唤醒轻振",PowerFixUi.SettingIcon.VIBRATE,false, WakeFeedback.enabled(this));
         boolean supported = WakeFeedback.supported(this);
         haptic.setEnabled(supported);
         ui.body(advanced, supported
@@ -335,7 +424,7 @@ public final class BootActivity extends Activity {
                     Maintenance.preferences(this).edit().putInt(WakeFeedback.STYLE, index).apply();
                 }
             });
-            ui.link(advanced, "试一下振动", () -> {
+            ui.settingRow(advanced,"试一下振动",PowerFixUi.SettingIcon.PULSE,false, () -> {
                 boolean sent = WakeFeedback.pulse(this);
                 ui.show(pulseResult, sent ? "已请求一次轻振。" : "请检查系统的触感反馈开关。", sent ? ui.success : ui.danger);
             });
@@ -371,6 +460,17 @@ public final class BootActivity extends Activity {
         if (requestCode == ExtensionPanel.CONTACTS) extensionPanel.permissionResult();
     }
 
+    private void chooseAppearance() {
+        String[] labels={"浅色（默认）","深色","跟随系统"};
+        new AlertDialog.Builder(this).setTitle("界面外观")
+                .setSingleChoiceItems(labels,ThemePolicy.index(ThemeSettings.choice(this)),(dialog,index) -> {
+                    String next=ThemePolicy.fromIndex(index);
+                    dialog.dismiss();
+                    if(ThemeSettings.choose(this,next)) recreate();
+                })
+                .setNegativeButton("取消",null).show();
+    }
+
     private void updateVoiceCard() {
         NativeVoice info = NativeVoice.read(this);
         voiceCard.setVisibility(info.canShowPanel() ? View.VISIBLE : View.GONE);
@@ -380,7 +480,7 @@ public final class BootActivity extends Activity {
     protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
         state.putBoolean(ADVANCED, advanced.getVisibility() == View.VISIBLE);
-        state.putBoolean("extensions", extensions.getVisibility() == View.VISIBLE);
+        state.putBoolean("extensions", selectedExtra);
         state.putBoolean(VOICE, voice.getVisibility() == View.VISIBLE);
         if (relay != null) {
             state.putBoolean(RELAY, relay.selected());
@@ -428,13 +528,13 @@ public final class BootActivity extends Activity {
     protected void onResume() {
         super.onResume();
         resumed = true;
-        if(checkedOnce && checkPermissions!=null && wakeChecks.getVisibility()==View.VISIBLE && scroll.getVisibility()==View.VISIBLE) inspectWakePermissions();
+        if(checkedOnce && checkPermissions!=null && wakeChecks.getVisibility()==View.VISIBLE && !selectedExtra) inspectWakePermissions();
         else if(checkedOnce) {
             checkedOnce=false;
             showPermissionResults(null);
             ui.show(permissionInfo,"",ui.secondary);
         }
-        if (extensions.getVisibility() == View.VISIBLE) extensionPanel.refresh();
+        if (selectedExtra) extensionPanel.refresh();
         updateVoiceCard();
         refresh();
         observer.update();
@@ -465,6 +565,7 @@ public final class BootActivity extends Activity {
     @Override
     protected void onPause() {
         resumed = false;
+        finishMotion();
         if(permissionReader!=null) {
             permissionReader.cancel();
             permissionReader=null;
@@ -502,51 +603,65 @@ public final class BootActivity extends Activity {
         }
         boolean granted = PowerFixSettings.hasPermission(this);
         boolean wireless = Build.VERSION.SDK_INT >= 30;
-        boolean chooseGoogle = wireless && PowerFixSettings.canChooseDefault(this)
-                && PowerFixSettings.wantsGoogle(this) && PowerFixSettings.googleIsAvailable(this);
+        if (assistantLock!=null && !permissionOwner.equals(PowerFixSettings.assistantPackage(this))) {
+            checkedOnce=false;
+            showPermissionResults(null);
+            if (permissionInfo!=null) ui.show(permissionInfo,"",ui.secondary);
+        }
+        boolean previousPairing=showingPairing;
         showingPairing = setup.running() || (wireless && (managingPairing || setup.relayMode()));
-        pairing.render(showingPairing, chooseGoogle);
+        pairing.render(showingPairing);
         backToStatus.setVisibility(showingPairing && !setup.running() ? View.VISIBLE : View.GONE);
         backToStatus.setText("返回首页");
         computer.setVisibility(!wireless && !granted ? View.VISIBLE : View.GONE);
         intro.setVisibility(ui.compact && showingPairing ? View.GONE : View.VISIBLE);
         controls.setVisibility(!showingPairing ? View.VISIBLE : View.GONE);
+        if(previousPairing!=showingPairing) revealPairingChange(showingPairing);
         if (showingPairing) {
+            title.setTextColor(ui.ink);
             title.setText(setup.running() ? "正在应用设置" : "无线调试");
             description.setText(setup.relayMode() ? "一次连接，应用已选唤醒方式。" : "配对成功后，自动应用电源键设置。");
             return;
         }
         boolean linked = PowerFixSettings.serviceMatchesAssistant(this);
-        boolean googleSelected = PowerFixSettings.googleIsSelected(this);
+        String assistantName=PowerFixSettings.assistantLabel(this);
         boolean key = "5".equals(Settings.Global.getString(getContentResolver(), PowerFixSettings.POWER_BUTTON));
         if (managePairing != null) managePairing.setText(AdbIdentity.saved(this)
                 ? "管理无线配对 · 已保存" : "管理无线配对 · 未保存");
         PowerFixSettings.Shortcut.State shortcut = PowerFixSettings.shortcutState(this);
         boolean conflict = shortcut == PowerFixSettings.Shortcut.State.CONFLICT;
         boolean unknownShortcut = shortcut == PowerFixSettings.Shortcut.State.UNKNOWN;
+        boolean googleShortcut=false;
         if(shortcutHelp!=null) {
             Boolean off=null;
-            try { off=WakePermissionRules.xiaoOff(Settings.System.getString(getContentResolver(),PowerFixSettings.XIAOAI_KEY)); }
+            try {
+                String keyAction=Settings.System.getString(getContentResolver(),PowerFixSettings.XIAOAI_KEY);
+                off=WakePermissionRules.xiaoOff(keyAction);
+                if ("launch_google_search".equals(keyAction) && !PowerFixSettings.googleIsSelected(this)) {
+                    googleShortcut=true;
+                    off=null;
+                }
+            }
             catch(SecurityException restricted) { /* Show a manual check instead. */ }
             boolean ok=Boolean.TRUE.equals(off);
-            shortcutHelp.setText(ok ? "长按电源键唤醒小爱  ✓ 已关闭" : off==null
+            shortcutHelp.setText(googleShortcut ? "检查长按快捷键 · 当前指向 Google" : ok ? "长按电源键唤醒小爱  ✓ 已关闭" : off==null
                     ? "检查「长按电源键唤醒小爱」" : "去关闭「长按电源键唤醒小爱」");
             ui.secondaryStyle(shortcutHelp,ok);
-            shortcutHelp.setCompoundDrawablesRelativeWithIntrinsicBounds(0,0,ok?0:R.drawable.ic_external,0);
+            ui.endIcon(shortcutHelp,R.drawable.ic_external);
         }
-        boolean ready = granted && linked && key && !conflict && !unknownShortcut;
+        boolean ready = granted && linked && key && !conflict && !unknownShortcut && !googleShortcut;
+        title.setTextColor(ui.ink);
         title.setText(!granted ? "设置数字助理" : ready ? "电源键已就绪" : "检查助理设置");
         description.setText(!granted ? (wireless ? "首次使用需连接 Wi-Fi，授权后自动应用。" : "请先用电脑授予写入权限。")
                 : ready ? "长按电源键即可唤起助理。" : unknownShortcut && linked && key ? "请手动确认长按电源键能打开助理。" : "点「应用设置」修复电源键和助理服务。");
-        ui.show(access, granted ? "已授权" : "待授权", granted ? ui.success : ui.primary);
-        ui.show(assistant, googleSelected ? "Google" : chooseGoogle ? "将改为 Google" : linked ? "跟随系统" : "待设置",
-                googleSelected || linked ? ui.ink : ui.primary);
-        ui.show(power, conflict ? "与小爱冲突" : unknownShortcut ? "待核对快捷键" : key && linked ? "已启用" : "待设置",
-                conflict ? ui.danger : unknownShortcut ? ui.secondary : key && linked ? ui.success : ui.primary);
+        ui.show(access, granted ? "已授权" : "待授权", ui.status);
+        ui.show(assistant, assistantName, linked ? ui.status : ui.secondary);
+        ui.show(power, googleShortcut ? "指向 Google" : conflict ? "与小爱冲突" : unknownShortcut ? "待核对快捷键" : key && linked ? "已启用" : "待设置",
+                conflict ? ui.danger : ui.status);
         boolean want = relay != null && relay.requested();
-        boolean needAdb = needsWireless(granted, chooseGoogle, want, relay != null && relay.running());
-        ui.show(actionHint, conflict ? "点「应用设置」会尝试关闭冲突快捷键。"
-                : chooseGoogle ? "应用后会尝试将默认助理改为 Google。"
+        boolean needAdb = needsWireless(granted, want, relay != null && relay.running());
+        ui.show(actionHint, googleShortcut ? "请在系统设置关闭指定 Google 的快捷动作，让电源键跟随默认助理。" : conflict ? "点「应用设置」会尝试关闭冲突快捷键。"
+                : PowerFixSettings.assistantPackage(this).isEmpty() ? "请先选择系统默认数字助理。圈搜可单独设置。"
                 : want && needAdb ? "启动后可关闭无线调试。重启后，无线调试可用时自动恢复。"
                 : unknownShortcut ? "未能读取长按快捷方式，请在系统设置中核对。"
                 : !want && relay != null && relay.running() ? "应用后停止转接，保留电源键唤醒。" : "", ui.secondary);
@@ -568,7 +683,16 @@ public final class BootActivity extends Activity {
                 "请进入超级小爱 → 设置 → 唤醒与对话，关闭长按电源键唤醒小爱。");
     }
 
-    private void openLockPermission() { openAppPermissions(PowerFixSettings.GOOGLE_PACKAGE); }
+    private void openAssistantSettings() {
+        openSystemPage(new Intent(Settings.ACTION_VOICE_INPUT_SETTINGS),
+                "请在系统设置里搜索「默认数字助理」。");
+    }
+
+    private void openLockPermission() {
+        String pkg=PowerFixSettings.assistantPackage(this);
+        if (pkg.isEmpty()) openAssistantSettings();
+        else openAppPermissions(pkg);
+    }
 
     private void openAppPermissions(String pkg) {
         try {
@@ -581,10 +705,12 @@ public final class BootActivity extends Activity {
         }
     }
 
-    private void openGoogleAppInfo() {
+    private void openAssistantAppInfo() {
+        String pkg=PowerFixSettings.assistantPackage(this);
+        if (pkg.isEmpty()) { openAssistantSettings(); return; }
         openSystemPage(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                Uri.fromParts("package", PowerFixSettings.GOOGLE_PACKAGE, null)),
-                "请在系统应用管理中打开 Google 的应用信息。");
+                Uri.fromParts("package", pkg, null)),
+                "请在系统应用管理中打开当前助理的应用信息。");
     }
 
     private void openAccessibilitySettings() {
@@ -610,28 +736,29 @@ public final class BootActivity extends Activity {
         }
     }
 
-    static boolean needsWireless(boolean granted, boolean chooseGoogle, boolean relay, boolean active) {
-        return !granted || chooseGoogle || (relay && !active);
+    static boolean needsWireless(boolean granted, boolean relay, boolean active) {
+        return !granted || (relay && !active);
     }
 
     private void applySettings() {
         if (applying || setup.running()) return;
         boolean want = relay != null && relay.requested();
         boolean granted = PowerFixSettings.hasPermission(this);
-        boolean choose = Build.VERSION.SDK_INT >= 30 && PowerFixSettings.canChooseDefault(this)
-                && PowerFixSettings.wantsGoogle(this) && PowerFixSettings.googleIsAvailable(this);
         setup.resetScreen();
         ui.show(result, "", ui.secondary);
-        if (want && (!PowerFixSettings.canChooseDefault(this)
-                || !PowerFixSettings.allowsSelectingGoogle(this) || !PowerFixSettings.googleIsAvailable(this))) {
-            ui.show(result, "圈搜、息屏补救和小爱转接需要 Google。请先在主用户下选择 Google 助理。", ui.danger);
+        if (!want && PowerFixSettings.assistantPackage(this).isEmpty() && (relay==null || !relay.running())) {
+            ui.show(result, "请先点「选择系统默认数字助理」，再应用设置。", ui.secondary);
+            return;
+        }
+        if (want && !PowerFixSettings.canChooseDefault(this)) {
+            ui.show(result, "请在主用户下应用唤醒脚本。", ui.danger);
             return;
         }
         if (relay != null) relay.prepare();
         boolean useSavedForShortcut = Build.VERSION.SDK_INT >= 30 && PowerFixSettings.hasXiaoAiConflict(this)
                 && AdbIdentity.saved(this) && !PairingPanel.wirelessOff(this);
         if (Build.VERSION.SDK_INT >= 30 && (useSavedForShortcut
-                || needsWireless(granted, choose, want, relay != null && relay.running()))) {
+                || needsWireless(granted, want, relay != null && relay.running()))) {
             managingPairing = true;
             setup.setRelay(want);
             refresh();

@@ -1,6 +1,5 @@
 package com.operit.powerfix;
 
-import com.operit.powerfix.WirelessAdbSetup.Selection;
 import com.operit.powerfix.PowerFixSettings.Shortcut;
 
 public final class ApplyTest {
@@ -21,17 +20,11 @@ public final class ApplyTest {
         for (String value : new String[]{"none", "launch_google_search", "mi_pay", "launch_camera", "custom"}) {
             check(PowerFixSettings.Shortcut.inspect(true,true,()->value)==Shortcut.State.CLEAR);
         }
-        check(BootActivity.needsWireless(false, false, false, false));
-        check(!BootActivity.needsWireless(true, false, false, false));
-        check(BootActivity.needsWireless(true, true, false, false));
-        check(BootActivity.needsWireless(true, false, true, false));
-        check(!BootActivity.needsWireless(true, false, true, true));
-        check(!BootActivity.needsWireless(true, false, false, true));
-        check(WirelessAdbSetup.canApply(Selection.CURRENT));
-        check(WirelessAdbSetup.canApply(Selection.GOOGLE));
-        check(!WirelessAdbSetup.canApply(Selection.ROLE_CONFLICT));
-        check(!WirelessAdbSetup.canApply(Selection.ROLE_NOT_CHANGED));
-        check(RelayRestore.needsStart(true, true, true, true, false, 0));
+        check(BootActivity.needsWireless(false, false, false));
+        check(!BootActivity.needsWireless(true, false, false));
+        check(BootActivity.needsWireless(true, true, false));
+        check(!BootActivity.needsWireless(true, true, true));
+        check(!BootActivity.needsWireless(true, false, true));
         check(!RelayRestore.needsStart(false, true, true, true, false, 0));
         check(!RelayRestore.needsStart(true, false, true, true, false, 0));
         check(!RelayRestore.needsStart(true, true, false, true, false, 0));

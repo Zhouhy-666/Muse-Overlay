@@ -82,70 +82,60 @@ final class PowerFixSettings {
         return isGoogleComponent(Settings.Secure.getString(context.getContentResolver(), "assistant"));
     }
 
-    static boolean serviceMatchesAssistant(Context context) {
-        String service = Settings.Secure.getString(context.getContentResolver(), VOICE_SERVICE);
-        if (!isComponent(service)) {
-            return false;
-        }
-        ComponentName component = ComponentName.unflattenFromString(service);
+    static ComponentName selected(Context context) {
+        String raw = Settings.Secure.getString(context.getContentResolver(), "assistant");
+        return isComponent(raw) ? ComponentName.unflattenFromString(raw) : null;
+    }
+
+    static String assistantPackage(Context context) {
+        ComponentName target = selected(context);
+        return target != null && AssistantRoute.validPackage(target.getPackageName()) ? target.getPackageName() : "";
+    }
+
+    static String assistantLabel(Context context) {
+        String pkg = assistantPackage(context);
+        if (pkg.isEmpty()) return "未选择";
+        if (GOOGLE_PACKAGE.equals(pkg)) return "Google";
         try {
-            return component.equals(ComponentName.unflattenFromString(resolveTargetService(context)))
-                    && isEnabledVoiceService(context, component);
-        } catch (IllegalStateException noAssistant) {
-            return false;
+            PackageManager pm = context.getPackageManager();
+            return pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString();
+        } catch (PackageManager.NameNotFoundException missing) {
+            return pkg;
         }
     }
 
-    static boolean isUnsetOrXiaomiAssistant(String value) {
-        if (value == null || value.trim().isEmpty()) {
-            return true;
+    static boolean serviceMatchesAssistant(Context context) {
+        ComponentName target = selected(context);
+        if (target == null) return false;
+        String service = Settings.Secure.getString(context.getContentResolver(), VOICE_SERVICE);
+        boolean voice = isEnabledVoiceService(context, target);
+        boolean activity = false;
+        if (!voice && isEmpty(service)) {
+            try {
+                android.content.pm.ActivityInfo info = context.getPackageManager().getActivityInfo(target, 0);
+                activity = info.exported && info.enabled && info.applicationInfo.enabled;
+            } catch (PackageManager.NameNotFoundException ignored) { }
         }
-        String name = value.trim();
-        int separator = name.indexOf('/');
-        if (separator >= 0) {
-            name = name.substring(0, separator);
-        }
-        return "com.miui.voiceassist".equals(name) || "com.xiaomi.voiceassistant".equals(name);
-    }
-
-    static boolean wantsGoogle(Context context) {
-        return isUnsetOrXiaomiAssistant(Settings.Secure.getString(context.getContentResolver(), "assistant"));
-    }
-
-    static boolean allowsSelectingGoogle(Context context) {
-        String selected = Settings.Secure.getString(context.getContentResolver(), "assistant");
-        return isUnsetOrXiaomiAssistant(selected)
-                || (selected != null && selected.startsWith(GOOGLE_PACKAGE + "/"));
-    }
-
-    static boolean syncAfterGoogleRoleSet(Context context) {
-        ContentResolver resolver = context.getContentResolver();
-        String current = Settings.Secure.getString(resolver, "assistant");
-        if (!isUnsetOrXiaomiAssistant(current)) {
-            return current != null && current.startsWith(GOOGLE_PACKAGE + "/");
-        }
-        if (!Settings.Secure.putString(resolver, "assistant", GOOGLE_ASSISTANT)
-                || !GOOGLE_ASSISTANT.equals(Settings.Secure.getString(resolver, "assistant"))) {
-            throw new IllegalStateException("系统没有保存 Google 的默认助理组件。");
-        }
-        return true;
+        return AssistantRoute.ready(voice, activity, isComponent(service)
+                && target.equals(ComponentName.unflattenFromString(service)), isEmpty(service));
     }
 
     static synchronized void apply(Context context) {
         if (!hasPermission(context)) {
             throw new IllegalStateException("PowerFix 还没有系统设置写入权限。");
         }
-        ContentResolver resolver = context.getContentResolver();
-        ensurePowerButton(context, APPLY_SOURCE);
-        recoverPendingRebind(context, APPLY_SOURCE);
-        String current = Settings.Secure.getString(resolver, VOICE_SERVICE);
-        writeTarget(resolver, current, resolveTargetService(context), APPLY_SOURCE);
+        try {
+            recoverPendingRebind(context, APPLY_SOURCE);
+            syncService(context, APPLY_SOURCE);
+        } finally {
+            ensurePowerButton(context, APPLY_SOURCE);
+        }
     }
 
     static void checkObservedSettings(Context context, String source) {
         ContentResolver resolver = context.getContentResolver();
         try {
-            repairEmptyVoiceService(context, resolver, source);
+            syncService(context, source);
         } catch (RuntimeException error) {
             Log.e(TAG, "[reset] " + source + " step=fix result=FAILED", error);
         }
@@ -158,42 +148,26 @@ final class PowerFixSettings {
         }
     }
 
-    private static void repairEmptyVoiceService(Context context, ContentResolver resolver, String source) {
-        String current = Settings.Secure.getString(resolver, VOICE_SERVICE);
-        if (!isEmpty(current)) {
-            return;
-        }
-        String target = resolveTargetService(context);
-        if (!isEnabledVoiceService(context, ComponentName.unflattenFromString(target))) {
-            log(source, "fix", current, target, "SKIP_TARGET_UNAVAILABLE");
-            return;
-        }
-        if (!isEmpty(Settings.Secure.getString(resolver, VOICE_SERVICE))) {
-            return;
-        }
-        if (!Settings.Secure.putString(resolver, VOICE_SERVICE, target)
-                || !target.equals(Settings.Secure.getString(resolver, VOICE_SERVICE))) {
-            throw new IllegalStateException("系统没有保留语音助手服务设置。");
-        }
-        log(source, "fix", current, target, "FIXED");
-    }
-
-    private static String resolveTargetService(Context context) {
+    private static void syncService(Context context, String source) {
         ContentResolver resolver = context.getContentResolver();
-        String selectedAssistant = Settings.Secure.getString(resolver, "assistant");
-        if (isComponent(selectedAssistant)) {
-            return selectedAssistant;
+        String selected = Settings.Secure.getString(resolver, "assistant");
+        if (!isComponent(selected)) return;
+        ComponentName target = ComponentName.unflattenFromString(selected);
+        String original = Settings.Secure.getString(resolver, VOICE_SERVICE);
+        if (isComponent(original) && target.equals(ComponentName.unflattenFromString(original))) return;
+        // A temporarily empty selection, a disabled package or an activity must not overwrite VIS.
+        for (int attempt = 0; attempt < 2; attempt++) {
+            boolean enabled = isEnabledVoiceService(context, target);
+            if (!AssistantRoute.shouldRepair(selected, Settings.Secure.getString(resolver, "assistant"), enabled)) return;
+            if (writeBackVerified(resolver, original, selected, source)) return;
         }
-        if (!isEmpty(selectedAssistant) || !googleIsAvailable(context)) {
-            throw new IllegalStateException("请先在系统设置中选择可用的数字助理。");
-        }
-        return GOOGLE_ASSISTANT;
+        throw new IllegalStateException("系统没有保留语音助手服务设置。");
     }
 
     static final class Shortcut {
         enum State { CLEAR, CONFLICT, UNKNOWN }
-        static State inspect(boolean xiaomi, boolean google, java.util.function.Supplier<String> read) {
-            if (!xiaomi || !google) return State.CLEAR;
+        static State inspect(boolean xiaomi, boolean redirect, java.util.function.Supplier<String> read) {
+            if (!xiaomi || !redirect) return State.CLEAR;
             try {
                 String shortcut = read.get();
                 if (shortcut == null || shortcut.trim().isEmpty()) return State.UNKNOWN;
@@ -206,7 +180,7 @@ final class PowerFixSettings {
 
     static Shortcut.State shortcutState(Context context) {
         if (!isXiaomi()) return Shortcut.State.CLEAR;
-        return Shortcut.inspect(true, googleIsSelected(context),
+        return Shortcut.inspect(true, AssistantRoute.canRedirect(assistantPackage(context)),
                 () -> Settings.System.getString(context.getContentResolver(), XIAOAI_KEY));
     }
 
@@ -216,7 +190,7 @@ final class PowerFixSettings {
     }
 
     private static synchronized void clearXiaoAiConflict(Context context, String source) {
-        if (!hasPermission(context) || !hasXiaoAiConflict(context) || !googleIsAvailable(context)) return;
+        if (!hasPermission(context) || !hasXiaoAiConflict(context) || !serviceMatchesAssistant(context)) return;
         ContentResolver resolver = context.getContentResolver();
         try {
             // Do not overwrite a different shortcut chosen during the package lookup.
@@ -246,20 +220,6 @@ final class PowerFixSettings {
             throw new IllegalStateException("系统没有保留长按电源键设置。");
         }
         log(source, "power_button", original, "5", "FIXED");
-    }
-
-    private static void writeTarget(ContentResolver resolver, String original, String target, String source) {
-        if (target.equals(original)) {
-            log(source, "verify", original, target, "OK_ALREADY_SET");
-        } else if (!writeBackVerified(resolver, original, target, source)
-                && !writeBackVerified(resolver, original, resolveRetryTarget(resolver, target), source)) {
-            throw new IllegalStateException("系统没有保留语音助手服务设置。");
-        }
-    }
-
-    private static String resolveRetryTarget(ContentResolver resolver, String fallback) {
-        String currentAssistant = Settings.Secure.getString(resolver, "assistant");
-        return isComponent(currentAssistant) ? currentAssistant : fallback;
     }
 
     static boolean isBootAction(String action) {
@@ -292,11 +252,12 @@ final class PowerFixSettings {
             log(source, "permission", null, null, "SKIP_NO_PERMISSION");
             return;
         }
-        ContentResolver resolver = context.getContentResolver();
-        ensurePowerButton(context, source);
-        recoverPendingRebind(context, source);
-        String original = Settings.Secure.getString(resolver, VOICE_SERVICE);
-        writeTarget(resolver, original, resolveTargetService(context), source);
+        try {
+            recoverPendingRebind(context, source);
+            syncService(context, source);
+        } finally {
+            ensurePowerButton(context, source);
+        }
     }
 
     // Complete a recovery left by an older APK that was upgraded during its rebind.
@@ -307,7 +268,8 @@ final class PowerFixSettings {
             return;
         }
         log(source, "recover_backup", original, original, "OK");
-        restoreVoiceService(context, original, source);
+        // An old backup must never override a new role or an explicit "None".
+        if (isEmpty(Settings.Secure.getString(context.getContentResolver(), VOICE_SERVICE))) syncService(context, source);
         if (!backup.edit().remove(PENDING_REBIND).commit()) {
             Log.e(TAG, "[reset] " + source + " step=remove_backup result=FAILED");
         }
@@ -323,34 +285,6 @@ final class PowerFixSettings {
 
     private static boolean isComponent(String value) {
         return !isEmpty(value) && ComponentName.unflattenFromString(value) != null;
-    }
-
-    private static void restoreVoiceService(Context context, String original, String source) {
-        ContentResolver resolver = context.getContentResolver();
-        for (int attempt = 1; attempt <= 3; attempt++) {
-            try {
-                String current = Settings.Secure.getString(resolver, VOICE_SERVICE);
-                if (isComponent(current)) {
-                    log(source, "verify", original, current, "OK_ALREADY_SET");
-                    return;
-                }
-            } catch (RuntimeException error) {
-                Log.e(TAG, "[reset] " + source + " step=read_before_restore result=RETRY", error);
-            }
-
-            String target = original;
-            if (attempt < 3) {
-                try {
-                    target = resolveTargetService(context);
-                } catch (RuntimeException error) {
-                    Log.e(TAG, "[reset] " + source + " step=resolve result=USE_BACKUP", error);
-                }
-            }
-            if (writeBackVerified(resolver, original, target, source)) {
-                return;
-            }
-        }
-        throw new IllegalStateException("系统暂时拒绝恢复语音助手服务。备份仍在，重新打开 PowerFix 会再尝试。");
     }
 
     private static boolean writeBackVerified(ContentResolver resolver, String original, String target, String source) {

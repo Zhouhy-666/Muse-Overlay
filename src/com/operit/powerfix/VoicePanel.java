@@ -30,19 +30,19 @@ final class VoicePanel {
         status = ui.title(parent, "", 17, 6);
         hint = ui.body(parent, "", 8);
         details = ui.column(parent, 8);
-        assistant = row("默认助理");
-        microphone = row("Google 麦克风");
-        manager = row("热词检测管理");
-        capture = row("热词音频采集");
-        trigger = row("声音触发管理");
+        assistant = row("默认助理",PowerFixUi.SettingIcon.ASSISTANT);
+        microphone = row("Google 麦克风",PowerFixUi.SettingIcon.MIC);
+        manager = row("热词检测管理",PowerFixUi.SettingIcon.VOICE_DETECTION);
+        capture = row("热词音频采集",PowerFixUi.SettingIcon.WAVE_CAPTURE);
+        trigger = row("声音触发管理",PowerFixUi.SettingIcon.TRIGGER);
         error = ui.feedback(parent);
-        open = ui.link(parent, "打开 Google 语音唤醒设置", this::openGoogleSettings);
-        defaults = ui.link(parent, "选择默认数字助理", () -> {
+        open = ui.systemRow(parent,"打开 Google 语音唤醒设置",PowerFixUi.SettingIcon.SETTINGS_VOICE,false, this::openGoogleSettings);
+        defaults = ui.systemRow(parent,"选择默认数字助理",PowerFixUi.SettingIcon.ASSISTANT,false, () -> {
             if (!openDefaultAssistant(activity)) {
                 unavailable("请在系统设置中搜索「数字助理」。");
             }
         });
-        appInfo = ui.link(parent, "打开 Google 应用信息", () -> {
+        appInfo = ui.systemRow(parent,"打开 Google 应用信息",PowerFixUi.SettingIcon.INFO,false, () -> {
             if (!launch(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                     Uri.fromParts("package", GOOGLE, null)))) {
                 unavailable("请在应用管理中找到 Google。");
@@ -70,9 +70,12 @@ final class VoicePanel {
         prefs.edit().remove("voice_wake_phrase").apply();
     }
 
-    private TextView row(String title) {
+    private TextView row(String title,PowerFixUi.SettingIcon icon) {
         LinearLayout row = ui.row(details, 6);
-        ui.stretch(ui.body(row, title, 0));
+        row.setMinimumHeight(ui.dp(56));
+        TextView name=ui.text(row,title,17,ui.ink,0);
+        ui.startIcon(name,icon,false);
+        ui.stretch(name);
         TextView value = ui.body(row, "", 0);
         value.setLayoutParams(new LinearLayout.LayoutParams(-2, -2));
         return value;

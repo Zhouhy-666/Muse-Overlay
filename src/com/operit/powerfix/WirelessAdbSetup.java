@@ -27,13 +27,8 @@ import io.github.muntashirakon.adb.android.AdbMdns;
 
 final class WirelessAdbSetup {
     private static final String GRANT = "pm grant com.operit.powerfix android.permission.WRITE_SECURE_SETTINGS";
-    private static final String READ_ROLE = "cmd role get-role-holders --user 0 android.app.role.ASSISTANT";
-    private static final String SET_GOOGLE_ROLE = "cmd role add-role-holder --user 0 android.app.role.ASSISTANT "
-            + PowerFixSettings.GOOGLE_PACKAGE;
-
-    enum Selection { CURRENT, GOOGLE, GOOGLE_NOT_INSTALLED, ROLE_NOT_CHANGED, ROLE_CONFLICT,
-        RELAY, WAITING_DETECTOR, DETECTOR_OFF }
-    enum Stage { IDENTITY, DISCOVER_PAIR, PAIR, SAVE, DISCOVER_CONNECT, CONNECT, GRANT, ASSISTANT, APPLY, RELAY }
+    enum Selection { CURRENT, RELAY, WAITING_DETECTOR, DETECTOR_OFF }
+    enum Stage { IDENTITY, DISCOVER_PAIR, PAIR, SAVE, DISCOVER_CONNECT, CONNECT, GRANT, APPLY, RELAY }
 
     private final boolean relay;
     private final boolean restoring;
@@ -116,16 +111,19 @@ final class WirelessAdbSetup {
             }
             log("grant", "OK");
             checkActive();
-            progress.accept(Stage.ASSISTANT);
-            Selection selected = chooseGoogleWhenNeeded(context, shell);
-            if (!canApply(selected)) return selected;
             progress.accept(Stage.APPLY);
             checkActive();
-            PowerFixSettings.apply(context);
-            resolvePowerConflict(context, shell);
-            log("apply", selected.name());
+            try {
+                PowerFixSettings.apply(context);
+                resolvePowerConflict(context, shell);
+            } catch (IllegalStateException | SecurityException unavailable) {
+                if (!relay || !XiaoAiRelay.circleEnabled(context)) throw unavailable;
+                // The circle helper is independent of the OEM power-key and assistant settings.
+                log("power", "CHECK_SETTINGS");
+            }
+            log("apply", Selection.CURRENT.name());
             Maintenance.updateAlarm(context);
-            return relay ? startRelay(context, shell, progress) : selected;
+            return relay ? startRelay(context, shell, progress) : Selection.CURRENT;
         } finally {
             detach();
             log("transport_cleanup", "DONE");
@@ -135,14 +133,16 @@ final class WirelessAdbSetup {
     private void resolvePowerConflict(Context context, AdbConnection shell) throws InterruptedException {
         if (PowerFixSettings.shortcutState(context) == PowerFixSettings.Shortcut.State.CLEAR
                 || !PowerFixSettings.canChooseDefault(context)
-                || !PowerFixSettings.googleIsAvailable(context) || !PowerFixSettings.hasPermission(context)) return;
+                || !PowerFixSettings.serviceMatchesAssistant(context) || !PowerFixSettings.hasPermission(context)) return;
         checkActive();
         try {
             // Some HyperOS builds reject writes to vendor System keys from an application UID.
             // Only use a connection already requested by the user. Check both values again.
+            String pkg = PowerFixSettings.assistantPackage(context);
+            if (!AssistantRoute.canRedirect(pkg)) return;
             String result = runSetupCommand(shell,
-                    "if [ \"$(cmd settings --user 0 get secure assistant)\" = "
-                    + "com.google.android.googlequicksearchbox/com.google.android.voiceinteraction.GsaVoiceInteractionService ]"
+                    "if [ \"$(cmd role get-role-holders --user 0 android.app.role.ASSISTANT)\" = " + pkg + " ]"
+                    + " && [ \"$(cmd settings --user 0 get secure assistant | cut -d/ -f1)\" = " + pkg + " ]"
                     + " && [ \"$(cmd settings --user 0 get system long_press_power_key)\" = launch_voice_assistant ]; then "
                     + "cmd settings --user 0 put system long_press_power_key none && "
                     + "cmd settings --user 0 get system long_press_power_key; fi").trim();
@@ -158,11 +158,6 @@ final class WirelessAdbSetup {
         }
     }
 
-    static boolean canApply(Selection selected) {
-        return selected == Selection.CURRENT || selected == Selection.GOOGLE
-                || selected == Selection.GOOGLE_NOT_INSTALLED;
-    }
-
     static final class RelayFailure extends IOException {
         RelayFailure(String result) {
             super(reason(result));
@@ -171,17 +166,16 @@ final class WirelessAdbSetup {
         static String reason(String result) {
             switch (result) {
                 case "USER": return "请在 Android 11 及以上的主用户下应用设置。";
-                case "ASSISTANT": return "系统的助理组件未指向 Google，请在默认数字助理中重新选择 Google。";
-                case "SERVICE": return "Google 语音交互服务与默认助理不一致或服务不可用。";
-                case "ROLE": return "系统助理角色未返回 Google，请重新选择默认数字助理。";
-                case "ROLE_READ": return "无法读取系统的默认助理角色。";
+                case "ASSISTANT": return "请先在系统设置中选择数字助理。";
+                case "NATIVE": return "当前默认助理就是小爱，保留原生唤醒。如需转接，请先在系统里选择其他助理。";
+                case "SERVICE": return "语音交互服务与默认助理不一致或服务不可用。";
                 case "COMPONENT": return "未找到启用的小爱系统组件，请检查语音唤醒和小爱助手。";
                 case "LOCK": return "系统不支持息屏补救，请关闭该选项后重试。";
                 case "EXIT_2": return "辅助进程的运行身份或系统版本不符合要求。";
                 case "EXIT_3": return "无法确认唤醒组件的应用身份。请单独启用小爱转接或圈搜排查。";
                 case "EXIT_4": return "系统未允许辅助进程读取 PowerFix 安装包。";
                 case "EXIT_5": return "唤醒脚本的运行锁被占用或无法访问，请稍后重试。";
-                case "EXIT_6": return "脚本未能核对 Google 助理与语音服务，请检查默认助理。";
+                case "EXIT_6": return "脚本未能核对当前数字助理与语音服务，请检查默认助理。";
                 case "EXIT_7": case "CIRCLE": return "未检测到圈搜进程。请先关闭圈搜，再单独应用小爱转接。";
                 case "EXIT_10": return "系统没有保留长按电源键唤起数字助理的设置。";
                 case "EXIT_11": return "系统未确认电源键长按已交给数字助理。请关闭「长按电源键唤醒小爱」，或改为启动数字助理。";
@@ -199,10 +193,6 @@ final class WirelessAdbSetup {
         checkActive();
         String block = XiaoAiRelay.startupBlock(context);
         if (block != null) throw new RelayFailure(block);
-        String role;
-        try { role = runSetupCommand(shell, READ_ROLE).trim(); }
-        catch (IOException unavailable) { throw new RelayFailure("ROLE_READ"); }
-        if (!PowerFixSettings.GOOGLE_PACKAGE.equals(role)) throw new RelayFailure("ROLE");
         checkActive();
         String state = runSetupCommand(shell, XiaoAiRelay.command(context)).trim();
         Selection outcome;
@@ -262,43 +252,6 @@ final class WirelessAdbSetup {
         }
     }
 
-    private Selection chooseGoogleWhenNeeded(Context context, AdbConnection shell) throws Exception {
-        if (!PowerFixSettings.canChooseDefault(context) || !PowerFixSettings.allowsSelectingGoogle(context)) {
-            return Selection.CURRENT;
-        }
-        if (!PowerFixSettings.googleIsAvailable(context)) {
-            return Selection.GOOGLE_NOT_INSTALLED;
-        }
-        String step = "read role";
-        try {
-            checkActive();
-            String holder = runSetupCommand(shell, READ_ROLE).trim();
-            if (!PowerFixSettings.GOOGLE_PACKAGE.equals(holder)) {
-                checkActive();
-                if (!PowerFixSettings.allowsSelectingGoogle(context)) {
-                    return Selection.CURRENT;
-                }
-                if (!PowerFixSettings.isUnsetOrXiaomiAssistant(holder)) {
-                    return Selection.ROLE_CONFLICT;
-                }
-                step = "assign role";
-                runSetupCommand(shell, SET_GOOGLE_ROLE);
-                step = "verify role";
-                checkActive();
-                holder = runSetupCommand(shell, READ_ROLE).trim();
-                if (!PowerFixSettings.GOOGLE_PACKAGE.equals(holder)) {
-                    return Selection.ROLE_NOT_CHANGED;
-                }
-            }
-            step = "sync assistant component";
-            checkActive();
-            return PowerFixSettings.syncAfterGoogleRoleSet(context) ? Selection.GOOGLE : Selection.CURRENT;
-        } catch (IOException | IllegalStateException error) {
-            Log.e(PowerFixSettings.TAG, "[adb-setup] step=" + step + " result=FAILED", error);
-            return Selection.ROLE_NOT_CHANGED;
-        }
-    }
-
     private Endpoint localEndpoint(Context context, String serviceType, int manualPort) throws Exception {
         checkActive();
         if (manualPort != 0) {
@@ -347,19 +300,14 @@ final class WirelessAdbSetup {
         }
     }
 
-    // No command or endpoint is accepted from the conversation.
-    String bridgeDisplay(Context context) throws Exception {
-        return localRead(context,false);
-    }
-
-    // Invoked only from the phone's own permission check. Not an MCP action.
+    // Invoked only from the phone's own permission check.
     String wakePermissions(Context context) throws Exception {
         if (!XiaoAiRelay.supported() || !PowerFixSettings.canChooseDefault(context))
             throw new IOException("Unsupported permission mapping");
-        return localRead(context,true);
+        return localRead(context);
     }
 
-    private String localRead(Context context,boolean permissions) throws Exception {
+    private String localRead(Context context) throws Exception {
         if (Build.VERSION.SDK_INT < 30 || PairingPanel.wirelessOff(context)
                 || !AdbIdentity.saved(context)) throw new IOException("ADB unavailable");
         AdbIdentity id = AdbIdentity.load(context);
@@ -370,8 +318,7 @@ final class WirelessAdbSetup {
             attach(shell::abort);
             if (!shell.connect(6, TimeUnit.SECONDS, true)) throw new IOException("ADB unavailable");
             checkActive();
-            if(!permissions) return runSetupCommand(shell,"wm size && wm density").trim();
-            return runSetupCommand(shell,WakePermissionRules.COMMAND).trim();
+            return runSetupCommand(shell,WakePermissionRules.command(PowerFixSettings.assistantPackage(context))).trim();
         } finally { detach(); }
     }
 

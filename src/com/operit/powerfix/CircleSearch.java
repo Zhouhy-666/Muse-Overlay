@@ -18,7 +18,7 @@ import java.nio.ByteOrder;
 /** Opt-in, local shell companion. No exported IPC, file output or network access. */
 public final class CircleSearch {
     private static final String TAG = "PowerFixCircle";
-    private static final String GOOGLE = "com.google.android.googlequicksearchbox/com.google.android.voiceinteraction.GsaVoiceInteractionService";
+    private static final CircleRoute ROUTE = CircleRoute.system();
     private static String read(String... command) throws Exception {
         Process p = new ProcessBuilder(command).redirectErrorStream(true).start();
         StringBuilder result = new StringBuilder();
@@ -39,7 +39,6 @@ public final class CircleSearch {
     }
 
     private static boolean allowed() throws Exception {
-        if (!GOOGLE.equals(read("/system/bin/settings","--user","0","get","secure","voice_interaction_service"))) return false;
         String policy = read("/system/bin/dumpsys","window","policy");
         if (policy.contains("inputRestricted=true")) return false;
         if (!policy.contains("mCurrentUserId=0\n")
@@ -92,13 +91,23 @@ public final class CircleSearch {
             show=method;
         }
 
-        boolean invoke() throws Exception {
+        boolean invoke(Display display, long deadline) throws Exception {
             Bundle b=new Bundle();
             b.putLong("invocation_time_ms",SystemClock.elapsedRealtime());
             b.putInt("omni.entry_point",1);
-            Object result=show.getParameterTypes().length==4
-                    ? show.invoke(service,null,b,7,"PowerFix") : show.invoke(service,null,b,7);
-            return Boolean.TRUE.equals(result);
+            String selected=read("/system/bin/settings","--user","0","get","secure","assistant");
+            String boundServiceName=CircleRoute.GOOGLE_VIS.equals(selected)
+                    ? read("/system/bin/settings","--user","0","get","secure","voice_interaction_service") : "";
+            if (!ROUTE.permits(selected,boundServiceName)) return false;
+            boolean googleDefault=CircleRoute.GOOGLE_VIS.equals(selected) && CircleRoute.GOOGLE_VIS.equals(boundServiceName);
+            if (ROUTE.independent) {
+                // No VIS fallback when Google isn't both the default and the bound interactor.
+                b.putInt(ROUTE.entry,1);
+                b.putBoolean(ROUTE.enabled,true);
+                b.putBoolean(ROUTE.legacy,googleDefault);
+            }
+            if (!display.unlocked() || SystemClock.uptimeMillis()-deadline>350) return false;
+            return CircleVoiceCall.show(show,this.service,b);
         }
     }
 
@@ -139,7 +148,7 @@ public final class CircleSearch {
                         hold.cancel();
                         checked=false;
                         if (!ready || SystemClock.uptimeMillis()-deadline>350) continue;
-                        Log.i(TAG,voice.invoke() ? "requested" : "unavailable");
+                        Log.i(TAG,voice.invoke(display,deadline) ? "requested" : "unavailable");
                     } catch (Exception e) { hold.cancel(); checked=false; Log.w(TAG,"unavailable "+e.getClass().getSimpleName()); }
                     continue;
                 }

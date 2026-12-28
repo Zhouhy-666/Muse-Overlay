@@ -56,11 +56,11 @@ final class SettingsObserver {
                     false, observer);
             resolver.registerContentObserver(Settings.Global.getUriFor(PowerFixSettings.POWER_BUTTON),
                     false, observer);
+            resolver.registerContentObserver(Settings.Secure.getUriFor("assistant"), false, observer);
             if (PowerFixSettings.isXiaomi()) {
                 try {
                     resolver.registerContentObserver(Settings.System.getUriFor(PowerFixSettings.XIAOAI_KEY),
                             false, observer);
-                    resolver.registerContentObserver(Settings.Secure.getUriFor("assistant"), false, observer);
                 } catch (SecurityException restricted) {
                     Log.w(PowerFixSettings.TAG, "step=xiaoai_key result=OBSERVE_RESTRICTED");
                 }

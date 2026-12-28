@@ -4,7 +4,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 file=assets/xiaoai-relay.sh
-check=$(sed -n '/^notify() {/,/^ready || exit 6$/p' "$file" | sed '$d; /^ticks() {/,/^}/d; s@>/dev/null 9>\&- \&$@>/dev/null@')
+check=$(sed -n '/^notify() {/,/^# A missing wake target/p' "$file" | sed '$d; /^ticks() {/,/^}/d; s@>/dev/null 9>\&- \&$@>/dev/null@')
 loop=$(sed -n '/^last=-/,$p' "$file" | sed 's/read -pr line/read -r line/; /case "\$line" in$/a\        TEST_HOLD) clock=$((clock+93)); continue ;; TEST_COLD) clock=$((clock+40)); continue ;; TEST_LATE) clock=$((clock+28)); continue ;; TEST_DELAY) clock=$((clock+160)); continue ;; TEST_LOCK) locked=true; continue ;; TEST_CALL) mode=MODE_IN_CALL; continue ;; TEST_SWITCH) assistant=other; continue ;;
 ')
 fail() { echo "Failed: $*" >&2; exit 1; }
@@ -15,7 +15,8 @@ detector_check=$(sed -n 's/^    static final String DETECTOR_CHECK = "\(.*\)";$/
 [ -n "$detector_check" ] && grep -Fqx "    $detector_check" "$file" || fail "owner detector checks differ"
 pf=com.operit.powerfix
 apk="$file"
-g=google/Assistant
+google=com.google.android.googlequicksearchbox
+g=$google/Assistant
 ticks() { now=$clock; }
 log() {
     case "$*" in
@@ -27,6 +28,9 @@ log() {
 cmd() {
     case "$*" in
         "appops get --user 0 com.google.android.googlequicksearchbox 10020") echo "MIUIOP(10020): $permission; time=1s" ;;
+        "appops get --user 0 org.agent.test 10020") echo "MIUIOP(10020): $agent_permission" ;;
+        "role get-role-holders --user 0 android.app.role.ASSISTANT") echo "org.agent.test" ;;
+        "package resolve-activity --brief --user 0 -a android.intent.action.ASSIST -p org.agent.test") echo "org.agent.test/.AssistActivity" ;;
         "input keyevent KEYCODE_WAKEUP") echo wake_display; if [ "$wake_ok" = true ]; then display=AWAKE; fi ;;
         "settings --user 0 get secure assistant") echo "$assistant" ;;
         "settings --user 0 get secure voice_interaction_service") echo "$service_value" ;;
@@ -83,6 +87,18 @@ assert_replay() {
     [[ "$actual" = "$expected" ]] || fail "$*: wanted '$expected', got '$actual'"
     count=$((count+1))
 }
+agent=org.agent.test/.Voice
+agent_permission=allow
+assistant=$agent service_value=$agent assert_replay "stop power_hold" "$pre" "$wake"
+assistant=$agent service_value=org.agent.test/org.agent.test.Voice assert_replay "stop power_hold" "$wake"
+assistant=$agent service_value=$g assert_replay "" "$wake"
+assistant=$agent service_value=$agent shortcut=launch_google_search assert_replay "" "$wake"
+assistant=$agent service_value=$agent allow_lock=1 locked=true display=SLEEP permission=ignore assert_replay "stop wake_display power_hold" "$pre" "$wake"
+assistant=$agent service_value=$agent allow_lock=1 locked=true display=SLEEP agent_permission=ignore assert_replay "" "$pre" "$wake"
+assistant=org.agent.test/.AssistActivity service_value=null assert_replay "stop power_hold" "$wake"
+assistant=$agent service_value=null assert_replay "" "$wake"
+assistant=com.miui.voiceassist/.Voice service_value=com.miui.voiceassist/.Voice assert_replay "" "$wake"
+assistant=null service_value=null assert_replay "" "$wake"
 assert_replay "" "$pre" "ignored"
 alt_pre='D/VT_VoiceAssistStartUtils: notifyPreWakeup: Bundle{'
 alt_wake='D/VT_VoiceAssistStartUtils: startVoiceService: Bundle{'
@@ -165,6 +181,8 @@ locked=true allow_lock=0 display=SLEEP assert_replay "" "$pre" "$wake"
 down='I/PowerManagerService: Waking up from Dozing (uid=1000, reason=WAKE_REASON_POWER_BUTTON, details=android.policy:POWER)...'
 up='D/AudioService: enter startAudioVisual with android.intent.action.KEYCODE_POWER_UP'
 native='D/VoiceInteractionManager: showSessionForActiveService()'
+assistant=$agent service_value=$agent locked=true allow_lock=1 permission=ignore assert_replay "power_hold" "$down" TEST_HOLD "$up"
+assistant=$agent service_value=$agent locked=true allow_lock=1 agent_permission=ignore assert_replay "" "$down" TEST_HOLD "$up"
 locked=true allow_lock=1 assert_replay "power_hold" "$down" TEST_HOLD "$up" "$up"
 locked=true allow_lock=1 assert_replay "" "$down" TEST_COLD "$up"
 locked=true allow_lock=1 assert_replay "" "$down" TEST_HOLD "$native" "$up"

@@ -50,15 +50,15 @@ final class PairingPanel {
         primary = ui.primary(root, "打开无线调试", this::begin);
         options = ui.column(root, 0);
         help = ui.feedback(options);
-        notifications = ui.link(options, "打开通知设置", () -> {
+        notifications = ui.systemRow(options,"打开通知设置",PowerFixUi.SettingIcon.BELL,false, () -> {
             if (!open(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                     .putExtra(Settings.EXTRA_APP_PACKAGE, activity.getPackageName()))) {
                 ui.show(help, "请在系统设置里允许 PowerFix 通知。", ui.danger);
             }
         });
         notifications.setVisibility(View.GONE);
-        pairAgain = ui.link(options, "重新配对", this::requestNotification);
-        manual = ui.disclosure(options, "手动输入配对码或端口", false);
+        pairAgain = ui.settingRow(options,"重新配对",PowerFixUi.SettingIcon.PAIR,false, this::requestNotification);
+        manual = ui.disclosure(options,"手动输入配对码或端口",PowerFixUi.SettingIcon.PAIR,false, false);
         ui.body(manual, "通知不可用时，可分屏或小窗输入六位码。已配对可只填连接端口。", 0);
         ui.body(manual, "六位配对码", 10);
         code = ui.digits(manual, "", 6);
@@ -71,7 +71,7 @@ final class PairingPanel {
         pairingPort = ui.digits(manual, "配对端口（配对码弹窗）", 5);
         connectPort = ui.digits(manual, "连接端口（无线调试主页）", 5);
         ui.primary(manual, "提交配对码", this::submitManual);
-        retry = ui.link(manual, "使用已有配对连接", () -> submit(null));
+        retry = ui.settingRow(manual,"使用已有配对连接",PowerFixUi.SettingIcon.LINK,false, () -> submit(null));
     }
 
     void begin() {
@@ -243,7 +243,9 @@ final class PairingPanel {
         ui.show(help, "", ui.primary);
     }
 
-    void render(boolean visible, boolean chooseGoogle) {
+    View rootView() { return root; }
+
+    void render(boolean visible) {
         root.setVisibility(visible ? View.VISIBLE : View.GONE);
         if (!visible) return;
         boolean busy = setup.running();
@@ -256,7 +258,7 @@ final class PairingPanel {
         ui.show(hint, !busy && saved ? "已保存配对，打开无线调试后自动连接。"
                 : !busy ? "首次成功后在本机加密保存配对身份，不保存六位码。" : "", ui.secondary);
         ui.show(roleHint, !busy && setup.relayMode() ? "连接后自动应用已选唤醒方式。"
-                : !busy && chooseGoogle ? "连接后将尝试把默认数字助理设为 Google。" : "", ui.secondary);
+                : !busy ? "保留系统默认数字助理。" : "", ui.secondary);
         ui.show(status, setup.status(), setup.failed() ? ui.danger : ui.primary);
         primary.setText(busy ? "取消连接" : !saved ? "打开无线调试"
                 : "连接并应用");

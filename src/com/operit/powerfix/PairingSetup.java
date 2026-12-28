@@ -94,7 +94,6 @@ final class PairingSetup {
                     ? "请打开无线调试，开启后会自动连接。" : "正在查找本机连接端口…";
             case CONNECT: return "正在连接本机无线调试…";
             case GRANT: return "正在申请设置写入权限…";
-            case ASSISTANT: return "正在核对默认数字助理…";
             case RELAY: return "正在启动唤醒脚本…";
             default: return "正在应用电源键设置…";
         }
@@ -137,11 +136,6 @@ final class PairingSetup {
             Selection selection = request.authorize(context, code, port, connectPort,
                     step -> report(request, step));
             request.checkActive();
-            if (selection == Selection.ROLE_CONFLICT || selection == Selection.ROLE_NOT_CHANGED) {
-                Maintenance.updateAlarm(context);
-                finish(request, "写入权限已获得。系统保留了原来的助理，如需使用 Gemini，请手动选择 Google。", true);
-                return;
-            }
             if (selection == Selection.DETECTOR_OFF) {
                 finish(request, "电源键已设置。请先在小爱中打开语音唤醒，再应用。", false);
             } else if (selection == Selection.RELAY || selection == Selection.WAITING_DETECTOR) {

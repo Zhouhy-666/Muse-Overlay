@@ -34,6 +34,7 @@ final class GithubUpdate {
         try { local=a.getPackageManager().getPackageInfo(a.getPackageName(),0).versionName; }
         catch(PackageManager.NameNotFoundException e) { throw new IllegalStateException(e); }
         button=ui.link(header,"检查更新",this::check);
+        ui.startActionIcon(button,PowerFixUi.SettingIcon.UPDATE);
         button.setLayoutParams(new LinearLayout.LayoutParams(-2,-2));
         status=ui.feedback(page);
     }

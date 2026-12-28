@@ -31,7 +31,6 @@ final class ExtensionPanel {
     private final Button generate, ownSettings;
     private final TextView note;
     private final ContactPicker picker;
-    private final BridgePanel bridge;
     private final GithubUpdate updatesPanel;
     private final ArrayList<Runnable> updates = new ArrayList<>();
     private boolean syncing;
@@ -42,15 +41,16 @@ final class ExtensionPanel {
         preferences = a.getSharedPreferences("contact_import", 0);
         picker = new ContactPicker(a, ui, this::refresh);
         LinearLayout heading=ui.row(page,0);
-        ui.stretch(ui.title(heading, "扩展功能", 23, 0));
+        ui.stretch(ui.text(heading, "扩展功能", 31, ui.ink, 0));
         updatesPanel = new GithubUpdate(a,ui,heading,page);
         addDeviceAssistance(page);
-        LinearLayout card = ui.disclosure(ui.panel(page,14), "导入本机联系人",false);
-        importer = ui.toggle(card, "允许选择联系人", false);
+        LinearLayout card = ui.disclosure(ui.panel(page,13),"导入本机联系人",PowerFixUi.SettingIcon.CONTACTS,true,false);
+        importer = ui.toggle(card,"允许选择联系人",PowerFixUi.SettingIcon.PERSON_CHECK,false, false);
         ui.body(card, "Google 通讯录可能缺少本机联系人。授权后，选择姓名和号码，复制提示词，在 Gemini 普通对话中粘贴并发送。", 3);
-        generate = ui.primary(card, "获取一键导入提示词", this::startPicker);
+        generate = ui.primary(card,"获取一键导入提示词",this::startPicker);
+        ui.startActionIcon(generate,PowerFixUi.SettingIcon.COPY);
         note = ui.feedback(card);
-        ownSettings = ui.link(card, "管理 PowerFix 通讯录权限", () -> details(a.getPackageName()));
+        ownSettings = ui.systemRow(card,"管理 PowerFix 通讯录权限",PowerFixUi.SettingIcon.CONTACT_LOCK,false, () -> details(a.getPackageName()));
         ui.body(card, "PowerFix 不上传或保存联系人。发送后，所选数据将交给 Google 处理。导入需 Gemini 支持并关联「通讯录」，请核对结果。", 4);
         importer.setOnCheckedChangeListener((v, enabled) -> {
             if (syncing) return;
@@ -61,16 +61,15 @@ final class ExtensionPanel {
             }
             setEnabled(enabled);
         });
-        LinearLayout google = ui.panel(page,14);
-        ui.section(google,"Google 应用权限");
-        ui.body(google,"点权限名称进入系统授权，返回后刷新。仅按需开启，Gemini 中还需关联相应应用。",0);
-        LinearLayout calls = ui.disclosure(google,"电话、短信与通知",false);
+        ui.groupTitle(page,"Google 应用权限");
+        LinearLayout google = ui.panel(page,8);
+        LinearLayout calls = ui.disclosure(google,"电话、短信与通知",PowerFixUi.SettingIcon.PHONE,true,false);
         permission(calls, "读取通讯录", "按姓名匹配本机联系人。", "READ_CONTACTS", "CONTACTS");
         permission(calls, "拨打电话", "通过默认电话应用拨号。", "CALL_PHONE", "PHONE");
         permission(calls, "通话记录", "辅助识别要联系的人。", "READ_CALL_LOG", "CALL_LOG");
         permission(calls, "发送短信", "使用默认短信应用，不含 QQ 和微信。", "SEND_SMS", "SMS");
         permission(calls, "通知访问", "可读取通知内容，部分消息支持快捷回复。", LISTENER, null);
-        LinearLayout device = ui.disclosure(google,"语音、相机与系统权限",false);
+        LinearLayout device = ui.disclosure(google,"语音、相机与系统权限",PowerFixUi.SettingIcon.SHIELD,true,false);
         permission(device, "修改系统设置", "允许修改亮度等部分系统设置。", "WRITE_SETTINGS", null);
         permission(device, "麦克风", "语音对话与指令。", "RECORD_AUDIO", "MICROPHONE");
         permission(device, "相机", "用镜头提问或进行视觉对话。", "CAMERA", "CAMERA");
@@ -78,18 +77,18 @@ final class ExtensionPanel {
         if (Build.VERSION.SDK_INT >= 31)
             permission(device, "附近设备", "允许 Google 连接已配对的蓝牙设备。", "BLUETOOTH_CONNECT", "NEARBY_DEVICES");
         permission(device, "读取日历", "访问本机日程。Google 日历需另行关联。", "READ_CALENDAR", "CALENDAR");
-        bridge = new BridgePanel(a,ui,page);
+        ui.body(page,"点权限名称进入系统授权，返回后刷新。仅按需开启，Gemini 中还需关联相应应用。",8);
     }
 
     private void addDeviceAssistance(LinearLayout page) {
-        LinearLayout card = ui.panel(page,14);
-        ui.section(card,"Gemini 设备助手");
+        LinearLayout card = ui.panel(page,13);
+        ui.iconSection(card,"Gemini 设备助手",PowerFixUi.SettingIcon.SPARK,true);
         ui.body(card,SetupGuide.DEVICE_ACTIONS,0);
-        LinearLayout help = ui.disclosure(card,"如何开启设备助手？",false);
+        LinearLayout help = ui.disclosure(card,"如何开启设备助手？",PowerFixUi.SettingIcon.SPARK,false,false);
         ui.body(help,SetupGuide.DEVICE_LINK,0);
-        ui.external(help,"打开 Gemini",() -> ContactPicker.openGemini(activity));
+        ui.systemRow(help,"打开 Gemini",PowerFixUi.SettingIcon.OPEN,false,() -> ContactPicker.openGemini(activity));
         ui.body(help,"要开关手电筒、调节音量，请把系统默认数字助理设为 Google。",10);
-        Button defaults = ui.link(help,"选择默认数字助理",() -> {
+        Button defaults = ui.systemRow(help,"选择默认数字助理",PowerFixUi.SettingIcon.ASSISTANT,false,() -> {
             if (!VoicePanel.openDefaultAssistant(activity))
                 Toast.makeText(activity,"请在系统设置中搜索「数字助理」。",Toast.LENGTH_LONG).show();
         });
@@ -99,7 +98,7 @@ final class ExtensionPanel {
             catch (SecurityException hidden) { selected = false; }
             defaults.setText(selected ? "默认数字助理  ✓ Google" : "选择默认数字助理");
             ui.secondaryStyle(defaults,selected);
-            defaults.setCompoundDrawablesRelativeWithIntrinsicBounds(0,0,selected ? 0 : R.drawable.ic_external,0);
+            ui.endIcon(defaults,R.drawable.ic_external);
         });
         ui.body(help,"读或回复通知时，再到下方「电话、短信与通知」为 Google 开启通知访问。",8);
     }
@@ -138,17 +137,29 @@ final class ExtensionPanel {
             generate.setEnabled(!picker.loading());
             generate.setText(picker.loading() ? "正在读取…" : "获取一键导入提示词");
             ownSettings.setVisibility(granted() || note.getVisibility() == View.VISIBLE ? View.VISIBLE : View.GONE);
-            bridge.refresh();
             for (Runnable update : updates) update.run();
         } finally { syncing = false; }
     }
 
-    void backgroundStatus(Boolean allowed) { bridge.backgroundStatus(allowed); }
 
-    void close() { picker.close(); bridge.close(); updatesPanel.close(); }
+    void close() { picker.close(); updatesPanel.close(); }
 
     private void permission(LinearLayout parent, String name, String help, String op, String group) {
-        Button open = ui.link(parent, name, () -> manage(group,op));
+        PowerFixUi.SettingIcon icon;
+        switch(op) {
+            case "READ_CONTACTS": icon=PowerFixUi.SettingIcon.CONTACTS; break;
+            case "CALL_PHONE": icon=PowerFixUi.SettingIcon.PHONE; break;
+            case "READ_CALL_LOG": icon=PowerFixUi.SettingIcon.HISTORY; break;
+            case "SEND_SMS": icon=PowerFixUi.SettingIcon.MESSAGE; break;
+            case "RECORD_AUDIO": icon=PowerFixUi.SettingIcon.MIC; break;
+            case "CAMERA": icon=PowerFixUi.SettingIcon.CAMERA; break;
+            case "ACCESS_FINE_LOCATION": icon=PowerFixUi.SettingIcon.LOCATION; break;
+            case "BLUETOOTH_CONNECT": icon=PowerFixUi.SettingIcon.NEARBY; break;
+            case "READ_CALENDAR": icon=PowerFixUi.SettingIcon.CALENDAR; break;
+            case "WRITE_SETTINGS": icon=PowerFixUi.SettingIcon.WRITE; break;
+            default: icon=PowerFixUi.SettingIcon.BELL;
+        }
+        Button open = ui.systemRow(parent,name,icon,false,() -> manage(group,op));
         TextView hint = ui.body(parent, help, 0);
         updates.add(() -> {
             try {

@@ -41,10 +41,13 @@ final class XiaoAiRelay {
 
     static String startupBlock(Context context) {
         if (!supported() || !PowerFixSettings.canChooseDefault(context)) return "USER";
-        if (!PowerFixSettings.googleIsSelected(context)) return "ASSISTANT";
+        if (circleEnabled(context)) return null;
+        String pkg = PowerFixSettings.assistantPackage(context);
+        if (pkg.isEmpty()) return "ASSISTANT";
+        if (AssistantRoute.xiaoAi(pkg)) return "NATIVE";
         if (!PowerFixSettings.serviceMatchesAssistant(context)) return "SERVICE";
-        if (voiceEnabled(context) && !hasXiaoAi(context)) return "COMPONENT";
-        if (lockEnabled(context) && !PowerFixSettings.isHyperOs()) return "LOCK";
+        if (voiceEnabled(context) && !hasXiaoAi(context) && !lockEnabled(context)) return "COMPONENT";
+        if (lockEnabled(context) && !PowerFixSettings.isHyperOs() && !voiceEnabled(context)) return "LOCK";
         return null;
     }
 
@@ -82,11 +85,13 @@ final class XiaoAiRelay {
         String script = new String(data.toByteArray(), StandardCharsets.UTF_8);
         // The same lock is held for the reader lifetime. A second Apply must be idempotent.
         String lock = "/data/local/tmp/powerfix-xiaoai.lock";
-        boolean voice = voiceEnabled(context);
-        String mode = (voice ? "voice" : "power_only") + (lockEnabled(context) ? " 1" : " 0")
+        boolean voice = voiceEnabled(context) && hasXiaoAi(context);
+        boolean lockWake = lockEnabled(context) && PowerFixSettings.isHyperOs();
+        boolean onlyCircle = circleEnabled(context) && !voice && !lockWake;
+        String mode = (voice ? "voice" : "power_only") + (lockWake ? " 1" : " 0")
                 + (circleEnabled(context) ? " 1" : " 0") + " " + savedHold(context)
-                + " " + (voice || lockEnabled(context) ? frameworkHold(context) : 0);
-        return (voice ? "if [ \"$(cmd settings get global voice_trigger_enabled)\" != 1 ]; then echo OFF; exit 0; fi; " : "")
+                + " " + (voice || lockWake ? frameworkHold(context) : 0);
+        return (voice && !circleEnabled(context) && !lockWake ? "if [ \"$(cmd settings get global voice_trigger_enabled)\" != 1 ]; then echo OFF; exit 0; fi; " : "")
                 + "active() { [ -f " + lock + " ] && ! flock -n 0 <" + lock + "; }; "
                 + "if active; then log -p i -t PowerFixRelay PF_PING; sleep 0.2; fi; "
                 + "if ! active; then /system/bin/nohup /system/bin/sh -c '" + script.replace("'", "'\\''")
@@ -95,7 +100,7 @@ final class XiaoAiRelay {
                 + "check_child() { if [ -n \"${pid:-}\" ] && ! kill -0 \"$pid\" 2>/dev/null; then "
                 + "wait \"$pid\"; echo EXIT_$?; exit 0; fi; }; "
                 + "check_child; "
-                + "ready() { active" + (circleEnabled(context) ? " && pidof pf-circle >/dev/null" : "") + "; }; "
+                + "ready() { active" + (onlyCircle ? " && pidof pf-circle >/dev/null" : "") + "; }; "
                 + "n=0; until ready; do check_child; if [ \"$n\" -ge 10 ]; then "
                 + "if active; then echo CIRCLE; else echo TIMEOUT; fi; exit 0; fi; "
                 + "n=$((n+1)); sleep 0.2; done; "
@@ -157,7 +162,7 @@ final class XiaoAiRelay {
             case "IDLE": return "本次启动后尚未收到可识别的小爱唤醒事件。";
             case "UNCONFIRMED": return "收到小爱启动信号，但未能确认来自语音唤醒，本次未转接。";
             case "SCREEN_GUARD": return "未确认屏幕或解锁状态。请在主用户下解锁后重试。";
-            case "ASSISTANT_GUARD": return "Google 助理或语音服务发生变化，请重新应用设置。";
+            case "ASSISTANT_GUARD": return "默认助理或语音服务发生变化，请重新应用设置。";
             case "AUDIO_GUARD": return "未确认音频处于正常模式。请结束通话或语音会话后重试。";
             case "POWER_GUARD": return "电源键动作或长按时长检查未通过，请核对快捷方式后重新应用。";
             case "PRE": return "收到语音检测信号，尚未收到小爱的启动事件。";
@@ -186,19 +191,38 @@ final class XiaoAiRelay {
             open.setVisibility(waiting ? View.VISIBLE : View.GONE);
             if (active && !dirty) select(voiceEnabled(activity));
             updateAutoOption();
-            String message = !active ? "唤醒脚本已停止" : circleFailed ? "圈搜辅助进程未运行。请重新应用设置，仍失败请先关闭圈搜，单独使用其他功能。"
-                    : waiting ? "等待小爱启动。打开一次「语音唤醒」页即可。"
-                    : voiceEnabled(activity) ? "小爱转接运行中。" : lockEnabled(activity) ? "息屏长按补救已启动。" : "";
-            if (circleRunning) message += "即圈即搜运行中 · " + savedHold(activity) + " 毫秒。";
+            String pkg=PowerFixSettings.assistantPackage(activity);
+            boolean nativeXiao=AssistantRoute.xiaoAi(pkg);
+            boolean pending=false;
+            String message = active ? "" : "唤醒脚本已停止";
+            if (active && (voiceEnabled(activity) || lockEnabled(activity))) {
+                if (nativeXiao) message="当前默认助理是小爱，保留原生唤醒。";
+                else if (!PowerFixSettings.serviceMatchesAssistant(activity)) {
+                    message="请核对系统默认助理和语音服务。";
+                    pending=true;
+                } else {
+                    if (voiceEnabled(activity)) message = !hasVoice ? "未找到小爱唤醒组件。"
+                            : waiting ? "等待小爱启动。打开一次「语音唤醒」页即可。" : "小爱转接运行中。";
+                    if (lockEnabled(activity)) message += "息屏长按补救已启动。";
+                }
+            }
+            if (circleFailed) message += "圈搜辅助进程未运行，请重新应用设置。";
+            if (circleRunning) {
+                CircleRoute route=CircleRoute.system();
+                if (route.otherProvider || (!PowerFixSettings.googleIsSelected(activity) && !route.independent)) {
+                    message += "未检测到独立的 Google 圈搜入口。圈搜待命，其他唤醒不受影响。";
+                    pending=true;
+                } else message += "圈搜检测已启动 · " + savedHold(activity) + " 毫秒。";
+            }
             if (active && !waiting && !circleFailed) message += "可关闭无线调试。";
             boolean skipped = false;
-            if (active && voiceEnabled(activity)) {
+            if (active && voiceEnabled(activity) && AssistantRoute.canRedirect(PowerFixSettings.assistantPackage(activity))) {
                 String event = intent.getStringExtra("voice_result");
                 String detail = voiceStatus(event);
                 skipped = !detail.isEmpty() && !"SENT".equals(event) && !"IDLE".equals(event);
                 if (!detail.isEmpty()) message += "\n" + detail;
             }
-            ui.show(status, message, waiting || circleFailed || skipped ? ui.danger : active ? ui.success : ui.secondary);
+            ui.show(status, message, waiting || circleFailed || skipped ? ui.danger : pending ? ui.secondary : active ? ui.success : ui.secondary);
             refresh.run();
         }
     };
@@ -207,22 +231,22 @@ final class XiaoAiRelay {
     XiaoAiRelay(Activity activity, PowerFixUi ui, LinearLayout panel, Runnable refresh) {
         this.activity = activity;
         this.ui = ui;
-        ui.divider(panel, 8);
         hasVoice = hasXiaoAi(activity);
-        choice = ui.toggle(panel, "小爱转接", hasVoice && RelayRestore.enabled(activity) && voiceEnabled(activity));
+        choice = ui.toggle(panel,"小爱转接",PowerFixUi.SettingIcon.TRANSFER,true, hasVoice && RelayRestore.enabled(activity) && voiceEnabled(activity));
         choice.setEnabled(hasVoice);
         choice.setSaveEnabled(false);
         choice.setOnCheckedChangeListener((v, enabled) -> {
             dirty = true;
             refresh.run();
         });
-        ui.body(panel, hasVoice ? "说「小爱同学」，用 Gemini 回答。转接效果取决于系统唤醒服务。"
+        ui.body(panel, hasVoice ? "说「小爱同学」，由当前默认数字助理回答。转接效果取决于系统唤醒服务。"
                 : "未检测到已启用的小爱语音唤醒和助手系统组件。可单独开启下方圈搜。", 0);
         if (hasVoice) ui.body(panel, INTERVAL_NOTE, 4);
-        ui.divider(panel, 8);
-        circle = ui.toggle(panel, "长按底边即圈即搜", circleEnabled(activity));
+        ui.settingsDivider(panel,true,8);
+        circle = ui.toggle(panel,"长按底边即圈即搜",PowerFixUi.SettingIcon.SEARCH_RING,true, circleEnabled(activity));
         circle.setSaveEnabled(false);
-        holdButton = ui.link(panel, "", this::chooseHold);
+        holdButton = ui.settingRow(panel,"",PowerFixUi.SettingIcon.CLOCK,false,this::chooseHold);
+        ui.endIcon(holdButton,R.drawable.ic_chevron);
         selectHold(savedHold(activity));
         holdButton.setVisibility(circleSelected() ? View.VISIBLE : View.GONE);
         circle.setOnCheckedChangeListener((v,on) -> {
@@ -230,12 +254,12 @@ final class XiaoAiRelay {
             dirty = true;
             refresh.run();
         });
-        ui.body(panel, "点「应用设置」自动识别触控屏。解锁后长按当前画面最底边中央，支持竖屏和左右横屏，隐藏横条也可用。需要系统和 Google 支持圈搜。", 4);
+        ui.body(panel, "点「应用设置」自动识别触控屏。解锁后长按当前画面最底边中央，支持竖屏和左右横屏，隐藏横条也可用。圈搜只用 Google，不改默认助理。部分系统仅在默认助理为 Google 时支持。", 4);
         ui.body(panel, "需本机 ADB 配对。开启后辅助进程持续接收触摸事件，只在本机判断长按，不保存或上传轨迹。圈搜由 Google 处理当前屏幕。", 5);
         status = ui.feedback(panel);
-        open = ui.link(panel, "打开小爱唤醒设置", this::openSettings);
+        open = ui.systemRow(panel,"打开小爱唤醒设置",PowerFixUi.SettingIcon.SETTINGS_VOICE,false, this::openSettings);
         open.setVisibility(View.GONE);
-        automatic = ui.toggle(panel, "重启后自动恢复转接", TemporaryWireless.optedIn(activity));
+        automatic = ui.toggle(panel,"重启后自动恢复转接",PowerFixUi.SettingIcon.AUTOSTART,false, TemporaryWireless.optedIn(activity));
         automatic.setSaveEnabled(false);
         autoHint = ui.body(panel, "同时恢复已应用的圈搜和唤醒选项。首次开启和重启解锁后，在已信任的 Wi-Fi 下临时打开无线调试。启动完成或超时后关闭。期间已配对设备也可能连接。", 0);
         automatic.setOnCheckedChangeListener((button, value) -> {
@@ -268,7 +292,7 @@ final class XiaoAiRelay {
     private final Runnable refresh;
 
     void addLockOption(LinearLayout panel) {
-        lockVoice=ui.toggle(panel,"息屏唤醒补救",lockEnabled(activity));
+        lockVoice=ui.toggle(panel,"息屏唤醒补救",PowerFixUi.SettingIcon.MOON,false,lockEnabled(activity));
         lockVoice.setSaveEnabled(false);
         ui.body(panel,"打开后点「应用设置」。息屏时长按电源键约 1 秒再松开。若同时开启「小爱转接」，喊「小爱同学」也能唤醒。需本机配对，重启后需首次解锁并恢复脚本。",4);
         lockVoice.setOnCheckedChangeListener((v,on) -> { dirty=true; refresh.run(); });
@@ -298,9 +322,9 @@ final class XiaoAiRelay {
     }
 
     void details(LinearLayout panel) {
-        ui.body(panel, "请先开启小爱的语音唤醒。转接会中断小爱的响应，模拟一次长按电源键唤起 Google。PowerFix 不录音。", 4);
+        ui.body(panel, "请先开启小爱的语音唤醒。转接会中断小爱的响应，模拟一次长按电源键唤起当前默认数字助理。PowerFix 不录音。", 4);
         ui.body(panel, "首次配对并启用转接后，可在首页开启「重启后自动恢复转接」。请允许后台自启动。系统要求确认新网络时，需手动确认。", 6);
-        ui.external(panel, "小爱唤醒设置", this::openSettings);
+        ui.systemRow(panel,"小爱唤醒设置",PowerFixUi.SettingIcon.SETTINGS_VOICE,false, this::openSettings);
     }
 
     private void openSettings() {

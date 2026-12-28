@@ -12,7 +12,7 @@ default_hold=${5:-0}
 case "${4:-520}" in 350|800) hold_ms=$4 ;; *) hold_ms=520 ;; esac
 [ "$1" != power_only ] || voice=false
 vt=com.miui.voicetrigger
-g=com.google.android.googlequicksearchbox/com.google.android.voiceinteraction.GsaVoiceInteractionService
+google=com.google.android.googlequicksearchbox
 uid_for() {
     pm list packages --user 0 -U "$1" | while read -r pkg uid; do
         [ "$pkg" = "package:$1" ] && echo "${uid#uid:}"
@@ -44,6 +44,13 @@ notify() {
     cmd activity broadcast --user 0 --receiver-registered-only -a "$pf.RELAY_STATUS" \
         -p "$pf" --ez running "$1" --ez detector "$detector" --ez circle "$circle_alive" --es voice_result "$voice_result" >/dev/null
 }
+# Re-read the system selection for each wake, including after returning from sleep.
+assistant_target() {
+    target=$(cmd settings --user 0 get secure assistant) || return 1
+    case "$target" in */?*) ;; *) return 1 ;; esac
+    owner=${target%%/*}
+    case "$owner" in ''|*[!a-zA-Z0-9_.]*|[!a-zA-Z]*|com.miui.voiceassist|com.xiaomi.voiceassistant) return 1 ;; esac
+}
 # The lock screen remains in charge. Never dismiss it or operate apps behind it.
 screen_route() {
     state=$(dumpsys window policy) || return 1
@@ -62,7 +69,8 @@ screen_route() {
     esac
     [ "$allow_lock" = 1 ] || return 1
     [ "$(am get-started-user-state 0)" = RUNNING_UNLOCKED ] || return 1
-    case "$(cmd appops get --user 0 com.google.android.googlequicksearchbox 10020)" in
+    assistant_target || return 1
+    case "$(cmd appops get --user 0 "$owner" 10020)" in
         'MIUIOP(10020): allow'|'MIUIOP(10020): allow;'*) return 0 ;;
         *) return 1 ;;
     esac
@@ -72,7 +80,11 @@ power_ready() {
     [ "$(cmd settings --user 0 get global power_button_long_press)" = 5 ] || return 1
     power_error=11
     shortcut=$(cmd settings --user 0 get system long_press_power_key) || return 1
-    [ "$shortcut" = none ] || [ "$shortcut" = launch_google_search ] || return 1
+    case "$shortcut" in
+        none) ;;
+        launch_google_search) assistant_target && [ "$owner" = "$google" ] || return 1 ;;
+        *) return 1 ;;
+    esac
     # Never inject a short press if the user's configured hold time exceeds ours.
     power_error=12
     hold=$(cmd settings --user 0 get global power_button_long_press_duration_ms) || return 1
@@ -84,19 +96,25 @@ power_ready() {
     [ "$hold" -le 550 ]
 }
 ready() {
-    [ "$(cmd settings --user 0 get secure assistant)" = "$g" ] &&
-        [ "$(cmd settings --user 0 get secure voice_interaction_service)" = "$g" ]
+    assistant_target || return 1
+    vis=$(cmd settings --user 0 get secure voice_interaction_service) || return 1
+    if [ -z "$vis" ] || [ "$vis" = null ]; then
+        # A missing service is legitimate only for an actual ACTION_ASSIST activity.
+        [ "$(cmd role get-role-holders --user 0 android.app.role.ASSISTANT)" = "$owner" ] || return 1
+        vis=$(cmd package resolve-activity --brief --user 0 -a android.intent.action.ASSIST -p "$owner" | tail -n 1)
+    fi
+    case "$vis" in "$owner"/.*) vis="$owner/$owner${vis#*/}" ;; esac
+    case "$target" in "$owner"/.*) target="$owner/$owner${target#*/}" ;; esac
+    [ "$vis" = "$target" ]
 }
 preflight() {
     # Checks only. A candidate can still fail voice verification.
     power_ready & route=$!
-    ( [ "$(cmd settings --user 0 get secure voice_interaction_service)" = "$g" ] ) & service=$!
-    ( [ "$(cmd settings --user 0 get secure assistant)" = "$g" ] ) & selected=$!
+    ready & selected=$!
     dumpsys audio 2>/dev/null | grep -m 1 -F 'Actual mode = MODE_NORMAL' >/dev/null & audio=$!
     guard=0
     screen_route || guard=21
     wait "$selected" || guard=22
-    wait "$service" || guard=22
     wait "$audio" || guard=23
     wait "$route" || guard=24
     return "$guard"
@@ -141,14 +159,13 @@ launch() {
 detector_ready() {
     dumpsys activity services com.miui.voicetrigger 2>/dev/null | grep -q -E 'ServiceRecord[{][^}]*[[:space:]]u0[[:space:]]+com[.]miui[.]voicetrigger/(com[.]miui[.]voicetrigger)?[.]VoiceTriggerService([[:space:]}]|$)'
 }
-# Locked use requires first unlock after boot, opt-in, and Google lock-screen permission.
-ready || exit 6
-if [ "$voice" = true ] || [ "$allow_lock" = 1 ]; then
+# A missing wake target must not take down the independent Google circle helper.
+if [ "$allow_circle" != 1 ]; then
+    [ "$voice" = true ] || [ "$allow_lock" = 1 ] || exit 6
+    ready || exit 6
     power_ready || exit "${power_error:-6}"
-elif [ "$allow_circle" != 1 ]; then
-    exit 6
 fi
-if [ "$voice" = true ]; then
+if [ "$voice" = true ] && [ "$allow_lock" != 1 ] && [ "$allow_circle" != 1 ]; then
     [ "$(cmd settings get global voice_trigger_enabled)" = 1 ] || exit 14
 fi
 t=$(date +%s.%3N)

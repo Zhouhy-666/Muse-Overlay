@@ -1,21 +1,45 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="page">#0F1421</color>
-    <color name="surface">#1B2233</color>
-    <color name="ink">#EEF2FF</color>
-    <color name="secondary">#BCC5D9</color>
-    <color name="line">#333D54</color>
-    <color name="primary">#ADBEFF</color>
-    <color name="on_primary">#132969</color>
-    <color name="tonal">#28365D</color>
-    <color name="success">#7FDCBF</color>
-    <color name="danger">#FFADB0</color>
+    <color name="page">#101011</color>
+    <color name="surface">#212123</color>
+    <color name="ink">#F3F3F5</color>
+    <color name="secondary">#B6B6BC</color>
+    <color name="status">#B0B0B7</color>
+    <color name="line">#343438</color>
+    <color name="primary">#72D9CA</color>
+    <color name="on_primary">#082D28</color>
+    <color name="tonal">#203D39</color>
+    <color name="success">#78D8A6</color>
+    <color name="danger">#FFABB0</color>
+    <color name="switch_on">#478FFF</color>
+    <color name="switch_off">#505055</color>
+    <color name="switch_disabled">#343438</color>
+    <color name="switch_thumb">#FFFFFF</color>
+    <color name="section">#A3ADBC</color>
+    <color name="disabled">#747479</color>
+    <color name="chevron">#85858C</color>
+    <color name="pressed">#303033</color>
+    <color name="surface_secondary">#2C2C2F</color>
+    <color name="warning">#F1BB69</color>
+    <color name="icon_b">#3678D6</color>
+    <color name="icon_c">#2889A4</color>
+    <color name="icon_g">#30975C</color>
+    <color name="icon_t">#268D82</color>
+    <color name="icon_v">#7963BC</color>
+    <color name="icon_i">#576DC4</color>
+    <color name="icon_o">#D28732</color>
+    <color name="icon_y">#BB892E</color>
+    <color name="icon_r">#C9555B</color>
+    <color name="icon_p">#B9618B</color>
+    <color name="icon_s">#71849D</color>
+    <color name="icon_n">#747982</color>
     <style name="PowerFixTheme" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/page</item>
         <item name="android:statusBarColor">@color/page</item>
         <item name="android:navigationBarColor">@color/page</item>
         <item name="android:colorAccent">@color/primary</item>
         <item name="android:colorControlActivated">@color/primary</item>
+        <item name="android:forceDarkAllowed">false</item>
         <item name="android:fontFamily">sans-serif</item>
     </style>
 </resources>
