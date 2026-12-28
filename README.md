@@ -2,11 +2,11 @@
 
 让 Android 长按电源键唤起默认数字助理。在支持的小米系系统上，还可以把「小爱同学」转给当前数字助理。兼容设备可以长按屏幕底边打开 Google 即圈即搜，横条隐藏时也能用。
 
-**[下载稳定版 v3.8.6 APK](https://github.com/hanhuifate/PowerFix/releases/download/v3.8.6/PowerFix-v3.8.6.apk)** · [使用指南](docs/usage.md) · [v3.8.6 变化](docs/release-v3.8.6.md) · [隐私说明](docs/privacy.md) · [最新稳定版](https://github.com/hanhuifate/PowerFix/releases/latest)
+**[下载稳定版 v3.8.7 APK](https://github.com/hanhuifate/PowerFix/releases/download/v3.8.7/PowerFix-v3.8.7.apk)** · [使用指南](docs/usage.md) · [v3.8.7 变化](docs/release-v3.8.7.md) · [隐私说明](docs/privacy.md) · [最新稳定版](https://github.com/hanhuifate/PowerFix/releases/latest)
 
-## 3.8.6
+## 3.8.7
 
-更简洁的原生分组设置，默认浅色，进阶选项中可明确选择深色或跟随系统；再次启动保留选择。设置项使用单层柔和按压底色反馈，二级设置进入约 500 毫秒、返回约 430 毫秒，页签和折叠箭头约 430 毫秒；切换仅绘制当前页面，不叠加旧页文字，遵循系统动画设置。PowerFix 不再提供手机 MCP 集成及旧配置迁移入口。已安装的独立应用及其数据不受影响；仍需从旧内置版迁移的用户，请在升级 PowerFix 前完成迁移。
+更简洁的原生分组设置，默认浅色，进阶选项中可明确选择深色或跟随系统；再次启动保留选择。设置项使用单层柔和按压底色反馈，页面进入约 330 毫秒、返回约 280 毫秒，底页保持静止、顶页不透明覆盖，折叠箭头保持原反馈；遵循系统动画设置。PowerFix 不再提供手机 MCP 集成及旧配置迁移入口。已安装的独立应用及其数据不受影响；仍需从旧内置版迁移的用户，请在升级 PowerFix 前完成迁移。
 
 - 在「助手唤醒 → 选择系统默认数字助理」中选好应用。长按电源键、小爱转接和息屏补救都跟随这个选择，不会自动改成 Google。切换助理后请核对新助理的锁屏显示和后台弹出权限。
 - 即圈即搜只交给 Google。系统提供独立的 Google 圈搜入口时，可以和其他助理一起用。仅支持旧式助理通道时，选择第三方助理会让圈搜待命。PowerFix 不临时切换助理。
@@ -69,6 +69,6 @@ python build.py --test --sdk 'D:\Android' --output 'PowerFix-unsigned.apk'
 
 构建命令输出已对齐的未签名 APK。覆盖安装要求签名证书与手机上已安装的版本一致。签名密钥与密码由本机另行提供。
 
-PowerFix v3.8.6、v3.8.1、本地 v3.7.1、v2.0 至 v3.6.5 与使用新发布证书的 v1.9.1 采用同一签名，证书 SHA-256 指纹为 `660e10bd7861776179393037c8703e93ed61a7f7f53c55d427958a7fc71b31b9`。不同签名的版本无法直接覆盖。
+PowerFix v3.8.7、v3.8.6、v3.8.1、本地 v3.7.1、v2.0 至 v3.6.5 与使用新发布证书的 v1.9.1 采用同一签名，证书 SHA-256 指纹为 `660e10bd7861776179393037c8703e93ed61a7f7f53c55d427958a7fc71b31b9`。不同签名的版本无法直接覆盖。
 
 PowerFix 使用 Android 自带的无线配对授权，配对身份由 Android 密钥库加密保存，连接完成后关闭 ADB 会话。连接只接受本机地址。配对会授予 PowerFix 自身 `WRITE_SECURE_SETTINGS`，保留用户选择的默认数字助理。应用会核对默认助理和电源键设置。

@@ -41,14 +41,24 @@ final class UiMotion {
         view.setTranslationX(0f);
         view.setTranslationY(0f);
     }
-    static PathInterpolator easing() { return new PathInterpolator(.2f,0f,.1f,1f); }
-    static void enter(View view,float distance,long duration,Runnable end) {
-        // Opaque geometry-only motion. The caller has already hidden the inactive content.
-        // No alpha crossfade, outgoing animator, screenshot or transition overlay.
-        view.setAlpha(1f);
-        view.setTranslationX(distance);
-        view.animate().translationX(0f).setDuration(duration)
-                .setInterpolator(easing()).withEndAction(end).start();
+    static PathInterpolator easing(){return new PathInterpolator(UiMotionPolicy.EASE_X1,UiMotionPolicy.EASE_Y1,UiMotionPolicy.EASE_X2,UiMotionPolicy.EASE_Y2);}
+    static PathInterpolator coverEasing(boolean entering){
+        return entering?new PathInterpolator(UiMotionPolicy.PUSH_X1,UiMotionPolicy.PUSH_Y1,UiMotionPolicy.PUSH_X2,UiMotionPolicy.PUSH_Y2)
+            :new PathInterpolator(UiMotionPolicy.POP_X1,UiMotionPolicy.POP_Y1,UiMotionPolicy.POP_X2,UiMotionPolicy.POP_Y2);
+    }
+    static void clearScrim(View scrim){
+        if(scrim==null)return;
+        scrim.animate().cancel();scrim.setAlpha(0f);scrim.setVisibility(View.INVISIBLE);
+    }
+    static void cover(View upper,View scrim,float width,boolean entering,long duration,Runnable end){
+        upper.setAlpha(1f);
+        upper.setTranslationX(UiMotionPolicy.coverStart(width,entering));
+        scrim.setAlpha(UiMotionPolicy.scrimStart(entering));
+        scrim.setVisibility(View.VISIBLE);
+        scrim.animate().alpha(UiMotionPolicy.scrimEnd(entering)).setDuration(duration)
+            .setInterpolator(coverEasing(entering)).start();
+        upper.animate().translationX(UiMotionPolicy.coverEnd(width,entering)).setDuration(duration)
+            .setInterpolator(coverEasing(entering)).withEndAction(end).start();
     }
     private UiMotion() {}
 }

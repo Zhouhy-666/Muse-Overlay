@@ -36,11 +36,12 @@ public final class BootActivity extends Activity {
     private VoicePanel voicePanel;
     private XiaoAiRelay relay;
     private ScrollView scroll;
-    private ScrollView extensions;
+    private ScrollView extensions, pairingScroll;
+    private TextView pairingTitle,pairingDescription;
     private UiMotion.Host transitionHost;
+    private View pairingScrim,extensionScrim;
     private boolean selectedExtra,pageInitialized;
     private int motionEpoch;
-    private View revealView;
     private ExtensionPanel extensionPanel;
     private Button wakeTab, extensionTab;
     private LinearLayout intro, controls, computer, advanced, voice, voiceCard;
@@ -91,6 +92,21 @@ public final class BootActivity extends Activity {
         transitionHost.setClipToPadding(true);
         root.addView(transitionHost,new LinearLayout.LayoutParams(-1,0,1));
         transitionHost.addView(scroll,new FrameLayout.LayoutParams(-1,-1));
+        pairingScrim=addCoverScrim();
+        pairingScroll=new ScrollView(this);
+        pairingScroll.setBackgroundColor(ui.page);
+        pairingScroll.setFillViewport(true);
+        transitionHost.addView(pairingScroll,new FrameLayout.LayoutParams(-1,-1));
+        LinearLayout pairingPage=ui.column(null,0);
+        pairingPage.setPadding(side,ui.dp(ui.compact?2:24),side,ui.dp(26));
+        pairingScroll.addView(pairingPage);
+        buildBrandBar(pairingPage);
+        if(!ui.compact){
+            LinearLayout header=ui.panel(pairingPage,16);
+            pairingTitle=ui.title(header,"无线调试",20,0);
+            pairingDescription=ui.body(header,"",7);
+        }
+        extensionScrim=addCoverScrim();
         extensions = new ScrollView(this);
         extensions.setBackgroundColor(ui.page);
         transitionHost.addView(extensions,new FrameLayout.LayoutParams(-1,-1));
@@ -106,16 +122,15 @@ public final class BootActivity extends Activity {
         setContentView(root);
         selectPage(state != null && state.getBoolean("extensions"));
         buildHeader(page);
-        pairing = new PairingPanel(this, ui, setup, page);
+        pairing = new PairingPanel(this, ui, setup, pairingPage);
         pairing.restore(state);
         if (managingPairing && state != null && !setup.running()) setup.setRelay(state.getBoolean(RELAY) || state.getBoolean("wake_lock_choice") || state.getBoolean("circle_choice"));
-        backToStatus = ui.link(page, "保留当前助理，返回首页", () -> {
+        backToStatus = ui.link(pairingPage, "保留当前助理，返回首页", () -> {
             managingPairing = false;
             PairingService.dismiss(this);
             setup.setRelay(false);
             pairing.clearInputs();
             refresh();
-            scroll.scrollTo(0, 0);
         });
         backToStatus.setGravity(Gravity.CENTER);
         computer = ui.panel(page, 18);
@@ -139,6 +154,21 @@ public final class BootActivity extends Activity {
         return item;
     }
 
+    private View addCoverScrim(){
+        View scrim=new View(this);
+        scrim.setBackgroundColor(android.graphics.Color.BLACK);
+        scrim.setAlpha(0f);scrim.setVisibility(View.INVISIBLE);
+        scrim.setClickable(false);scrim.setFocusable(false);
+        scrim.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        transitionHost.addView(scrim,new FrameLayout.LayoutParams(-1,-1));
+        return scrim;
+    }
+    private View wakePage(){return showingPairing?pairingScroll:scroll;}
+    private View currentPage(){
+        int page=UiMotionPolicy.visiblePageMask(selectedExtra,showingPairing);
+        return page==UiMotionPolicy.EXTENSION_PAGE?extensions:page==UiMotionPolicy.PAIRING_PAGE?pairingScroll:scroll;
+    }
+    private int pageId(View page){return page==extensions?UiMotionPolicy.EXTENSION_PAGE:page==pairingScroll?UiMotionPolicy.PAIRING_PAGE:UiMotionPolicy.WAKE_PAGE;}
     private void selectPage(boolean extra) {
         if(pageInitialized && extra==selectedExtra) {
             if(extra && !transitionHost.blocked()) extensionPanel.refresh();
@@ -146,79 +176,80 @@ public final class BootActivity extends Activity {
         }
         boolean animate=pageInitialized && resumed && UiMotion.allowed(transitionHost);
         finishMotion();
-        selectedExtra=extra;
-        pageInitialized=true;
+        selectedExtra=extra;pageInitialized=true;
         for (Button button : new Button[]{wakeTab, extensionTab}) {
-            boolean active = (button == extensionTab) == extra;
-            ui.navigation(button,active, button == extensionTab ? R.drawable.ic_setting_sliders : R.drawable.ic_setting_power);
+            boolean active=(button==extensionTab)==extra;
+            ui.navigation(button,active,button==extensionTab?R.drawable.ic_setting_sliders:R.drawable.ic_setting_power);
         }
-        // The target route is already selected. Hide the previous page before drawing
-        // or refreshing the incoming page; INVISIBLE retains layout but draws nothing.
-        settleVisiblePage();
-        if (extra) extensionPanel.refresh();
-        if(!animate) return;
-        View incoming=extra?extensions:scroll;
-        // No stacking reorder or extra layout: the other page is already invisible.
-        blockMotion();
-        final int epoch=motionEpoch;
-        float direction=extra?1f:-1f;
-        UiMotion.enter(incoming,direction*ui.dp(20),UiMotionPolicy.TAB_MS,() -> {
-            if(epoch==motionEpoch) finishMotion();
-        });
+        if(extra)extensionPanel.refresh();
+        if(!animate){settleVisiblePage();return;}
+        // Extensions has a fixed higher Z than the wake/pairing pages. It is always
+        // the moving, opaque layer; the underlying selected wake page never moves.
+        cover(wakePage(),extensions,extra,UiMotionPolicy.subpageDuration(extra));
     }
 
     private void blockMotion() {
         transitionHost.blocked(true);
-        scroll.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-        extensions.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-        // The navigation stays interactive: a new tab request cancels this motion
-        // and immediately commits the newest route. Only moving page content is gated.
+        for(View p:new View[]{scroll,pairingScroll,extensions})
+            p.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
     }
 
     private void settleVisiblePage() {
-        boolean extensionVisible=UiMotionPolicy.visiblePageMask(selectedExtra)==UiMotionPolicy.EXTENSION_PAGE;
-        View incoming=extensionVisible?extensions:scroll;
-        View hidden=extensionVisible?scroll:extensions;
-        // Absolutely one visible screen at a time, including during cancellation.
-        hidden.setVisibility(View.INVISIBLE);
-        hidden.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-        incoming.setVisibility(View.VISIBLE);
-        incoming.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+        UiMotion.clearScrim(pairingScrim);UiMotion.clearScrim(extensionScrim);
+        View current=currentPage();
+        for(View p:new View[]{scroll,pairingScroll,extensions}){
+            boolean active=p==current;
+            p.setVisibility(active?View.VISIBLE:View.INVISIBLE);
+            p.setImportantForAccessibility(active?View.IMPORTANT_FOR_ACCESSIBILITY_AUTO:View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        }
         transitionHost.blocked(false);
         wakeTab.setEnabled(true);
         extensionTab.setEnabled(true);
     }
 
-    private void finishMotion() {
+    private void cancelMotion(){
         motionEpoch++;
-        UiMotion.reset(scroll);
-        UiMotion.reset(extensions);
-        UiMotion.reset(revealView);
-        revealView=null;
+        UiMotion.reset(scroll);UiMotion.reset(pairingScroll);UiMotion.reset(extensions);
+        UiMotion.clearScrim(pairingScrim);UiMotion.clearScrim(extensionScrim);
+    }
+    private void finishMotion() {
+        cancelMotion();
         settleVisiblePage();
     }
 
-    private void revealPairingChange(boolean entering) {
-        if(!resumed || selectedExtra || !UiMotion.allowed(transitionHost) || transitionHost.blocked()) return;
-        View target=entering?pairing.rootView():controls;
-        if(target.getVisibility()!=View.VISIBLE)return;
-        int widthDp=Math.round(transitionHost.getWidth()/getResources().getDisplayMetrics().density);
-        int travelDp=UiMotionPolicy.revealTravelDp(widthDp);
-        if(travelDp<=0)return;
-        revealView=target;
+    private void cover(View under,View upper,boolean entering,long duration){
+        int travel=transitionHost.getWidth();
+        if(travel<=0){settleVisiblePage();return;}
+        // Both pages are fully opaque. Only the exposed strip of the lower page
+        // can be seen; the upper page has a full viewport solid background.
+        // The child order is fixed: home < pairing < extensions.
+        int mask=UiMotionPolicy.coverMask(pageId(under),pageId(upper));
+        // Set the initial transform while the incoming page is still invisible.
+        // Both children have already been laid out in the host. No bare frame.
+        for(View p:new View[]{scroll,pairingScroll,extensions})UiMotion.reset(p);
+        upper.setTranslationX(UiMotionPolicy.coverStart(travel,entering));
+        for(View p:new View[]{scroll,pairingScroll,extensions})
+            p.setVisibility((mask&pageId(p))!=0?View.VISIBLE:View.INVISIBLE);
         blockMotion();
-        final int epoch=++motionEpoch;
-        UiMotion.enter(target,(entering?1f:-1f)*ui.dp(travelDp),UiMotionPolicy.subpageDuration(entering),() -> {
-            if(epoch==motionEpoch) finishMotion();
-        });
+        int epoch=++motionEpoch;
+        UiMotion.clearScrim(pairingScrim);UiMotion.clearScrim(extensionScrim);
+        View scrim=upper==extensions?extensionScrim:pairingScrim;
+        UiMotion.cover(upper,scrim,travel,entering,duration,()->{if(epoch==motionEpoch)finishMotion();});
+    }
+
+    private void revealPairingChange(boolean entering) {
+        cancelMotion();
+        if(!resumed || selectedExtra || !UiMotion.allowed(transitionHost)){settleVisiblePage();return;}
+        cover(scroll,pairingScroll,entering,UiMotionPolicy.subpageDuration(entering));
     }
 
     @Override public void onBackPressed() {
         if (selectedExtra) selectPage(false);
+        else if(showingPairing && !setup.running())backToStatus.performClick();
         else super.onBackPressed();
     }
 
-    private void buildHeader(LinearLayout page) {
+    private void buildBrandBar(LinearLayout page) {
         LinearLayout bar = ui.row(page, 0);
         ImageView logo = new ImageView(this);
         logo.setImageResource(R.drawable.ic);
@@ -232,6 +263,9 @@ public final class BootActivity extends Activity {
             }
         });
         guide.setLayoutParams(new LinearLayout.LayoutParams(-2, -2));
+    }
+    private void buildHeader(LinearLayout page) {
+        buildBrandBar(page);
         intro = ui.panel(page, ui.compact ? 3 : 16);
         title = ui.title(intro, "", ui.compact ? 20 : 20, 0);
         description = ui.body(intro, "", 7);
@@ -390,7 +424,7 @@ public final class BootActivity extends Activity {
                 setup.resetScreen();
                 setup.setRelay(relay != null && relay.requested());
                 refresh();
-                scroll.scrollTo(0, 0);
+                pairingScroll.scrollTo(0, 0);
             });
         }
         ui.divider(advanced, 8);
@@ -502,7 +536,7 @@ public final class BootActivity extends Activity {
 
     private void onPairingChanged() {
         if (setup.running()) {
-            scroll.scrollTo(0, 0);
+            pairingScroll.scrollTo(0, 0);
         } else {
             if ((showingPairing || setup.relayMode()) && !setup.status().isEmpty() && !setup.failed()
                     && PowerFixSettings.hasPermission(this)) {
@@ -512,7 +546,6 @@ public final class BootActivity extends Activity {
                     if (RelayRestore.enabled(this)) relay.select(XiaoAiRelay.voiceEnabled(this));
                     relay.check();
                 }
-                scroll.scrollTo(0, 0);
             }
             if (!setup.status().isEmpty()) {
                 ui.show(result, setup.status(), setup.failed() ? ui.danger : ui.success);
@@ -610,19 +643,19 @@ public final class BootActivity extends Activity {
         }
         boolean previousPairing=showingPairing;
         showingPairing = setup.running() || (wireless && (managingPairing || setup.relayMode()));
-        pairing.render(showingPairing);
-        backToStatus.setVisibility(showingPairing && !setup.running() ? View.VISIBLE : View.GONE);
-        backToStatus.setText("返回首页");
         computer.setVisibility(!wireless && !granted ? View.VISIBLE : View.GONE);
-        intro.setVisibility(ui.compact && showingPairing ? View.GONE : View.VISIBLE);
-        controls.setVisibility(!showingPairing ? View.VISIBLE : View.GONE);
-        if(previousPairing!=showingPairing) revealPairingChange(showingPairing);
-        if (showingPairing) {
-            title.setTextColor(ui.ink);
-            title.setText(setup.running() ? "正在应用设置" : "无线调试");
-            description.setText(setup.relayMode() ? "一次连接，应用已选唤醒方式。" : "配对成功后，自动应用电源键设置。");
+        if(showingPairing){
+            pairing.render(true);
+            backToStatus.setVisibility(!setup.running()?View.VISIBLE:View.GONE);
+            backToStatus.setText("返回首页");
+            if(pairingTitle!=null){
+                pairingTitle.setText(setup.running()?"正在应用设置":"无线调试");
+                pairingDescription.setText(setup.relayMode()?"一次连接，应用已选唤醒方式。":"配对成功后，自动应用电源键设置。");
+            }
+            if(previousPairing!=showingPairing){pairingScroll.scrollTo(0,0);revealPairingChange(true);}
             return;
         }
+        if(previousPairing!=showingPairing)revealPairingChange(false);
         boolean linked = PowerFixSettings.serviceMatchesAssistant(this);
         String assistantName=PowerFixSettings.assistantLabel(this);
         boolean key = "5".equals(Settings.Global.getString(getContentResolver(), PowerFixSettings.POWER_BUTTON));
@@ -762,7 +795,7 @@ public final class BootActivity extends Activity {
             managingPairing = true;
             setup.setRelay(want);
             refresh();
-            scroll.scrollTo(0, 0);
+            pairingScroll.scrollTo(0, 0);
             pairing.begin();
             return;
         }
