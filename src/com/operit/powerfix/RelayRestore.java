@@ -31,6 +31,7 @@ public final class RelayRestore extends JobService {
     private FutureTask<Void> task;
     private JobParameters current;
     private static volatile boolean restoring;
+    static boolean busy(){return restoring;}
     private boolean temporary;
 
     static boolean enabled(Context context) {

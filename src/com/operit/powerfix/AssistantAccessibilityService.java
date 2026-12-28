@@ -32,11 +32,14 @@ public final class AssistantAccessibilityService extends AccessibilityService {
         public void onReceive(Context context, Intent intent) {
             String action = intent.getAction();
             if (Intent.ACTION_SCREEN_OFF.equals(action)) {
-                observer.stop();
+                observer.stop();GoogleLinkCheck.cancelAuto();
             } else if (Intent.ACTION_SCREEN_ON.equals(action) || Intent.ACTION_USER_PRESENT.equals(action)
                     || Intent.ACTION_USER_UNLOCKED.equals(action)) {
                 if (observer.update()) check("trigger=accessibility action=" + action);
-                if (!Intent.ACTION_SCREEN_ON.equals(action)) RelayRestore.schedule(getApplicationContext());
+                if (!Intent.ACTION_SCREEN_ON.equals(action)) {
+                    RelayRestore.schedule(getApplicationContext());
+                    GoogleLinkCheck.onUnlock(getApplicationContext());
+                }
             }
         }
     };
@@ -87,6 +90,7 @@ public final class AssistantAccessibilityService extends AccessibilityService {
     }
 
     private void stopWatch() {
+        GoogleLinkCheck.cancelAuto();
         observer.stop();
         if (watchingScreen) {
             unregisterReceiver(screenEvents);
@@ -117,7 +121,7 @@ public final class AssistantAccessibilityService extends AccessibilityService {
         if (preferences != null) {
             preferences.unregisterOnSharedPreferenceChangeListener(listener);
         }
-        stopWatch();
+        stopWatch();GoogleLinkCheck.cancelAuto();
         super.onDestroy();
     }
 }

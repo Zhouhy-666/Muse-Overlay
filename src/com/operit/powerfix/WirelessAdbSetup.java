@@ -307,6 +307,21 @@ final class WirelessAdbSetup {
         return localRead(context);
     }
 
+    GoogleLinkPolicy.State googleLink(Context context,boolean recover)throws Exception {
+        if(!GoogleLinkCheck.eligible(context))return GoogleLinkPolicy.State.UNKNOWN;
+        AdbIdentity id=AdbIdentity.load(context);
+        Endpoint ep=localEndpoint(context,AdbMdns.SERVICE_TYPE_TLS_CONNECT,0);
+        try(AdbConnection shell=new AdbConnection.Builder().setHost(ep.address.getHostAddress())
+                .setPort(ep.port).setPrivateKey(id.key).setCertificate(id.certificate)
+                .setDeviceName("PowerFix").setApi(Build.VERSION.SDK_INT).build()){
+            attach(shell::abort);
+            if(!shell.connect(6,TimeUnit.SECONDS,true))return GoogleLinkPolicy.State.UNKNOWN;
+            checkActive();
+            if(!GoogleLinkCheck.eligible(context))return GoogleLinkPolicy.State.UNKNOWN;
+            return GoogleLinkPolicy.parse(runSetupCommand(shell,recover?GoogleLinkPolicy.recoverCommand():GoogleLinkPolicy.checkCommand()));
+        }finally{detach();}
+    }
+
     private String localRead(Context context) throws Exception {
         if (Build.VERSION.SDK_INT < 30 || PairingPanel.wirelessOff(context)
                 || !AdbIdentity.saved(context)) throw new IOException("ADB unavailable");

@@ -51,6 +51,7 @@ public final class BootActivity extends Activity {
     private TextView permissionInfo;
     private LinearLayout wakeChecks, bottomSettings;
     private WirelessAdbSetup permissionReader;
+    private Button linkCheck,linkRecover;private TextView linkStatus;
     private boolean checkedOnce;
     private String permissionOwner = "";
     private boolean applying;
@@ -308,6 +309,53 @@ public final class BootActivity extends Activity {
         ui.startActionIcon(apply,PowerFixUi.SettingIcon.SETTINGS);
         bottomSettings=ui.panel(controls,12);
         if(PowerFixSettings.isXiaomi()) buildWakeChecks();
+        LinearLayout link=ui.disclosure(bottomSettings,"Google 助理连接检查",PowerFixUi.SettingIcon.SHIELD_CHECK,true,false);
+        Switch linkAuto=ui.toggle(link,"解锁时检查助理连接",PowerFixUi.SettingIcon.AUTOSTART,false,GoogleLinkCheck.opted(this));
+        linkAuto.setOnCheckedChangeListener((v,on)->GoogleLinkCheck.enable(this,on));
+        ui.body(link,"需自动修复及 PowerFix 无障碍已开启，并已完成本机配对、当前无线调试开启。仅解锁触发只读检测，最多每2分钟一次；不会自动重启 Google 或打开无线调试。",6);
+        linkCheck=ui.settingRow(link,"检查 Google 助理实际连接",PowerFixUi.SettingIcon.LINK,false,()->checkGoogleLink(false));
+        linkRecover=ui.settingRow(link,"恢复已失联的 Google 助理",PowerFixUi.SettingIcon.MAINTENANCE,false,this::confirmGoogleRecovery);
+        ui.settingRow(link,"打开 Google 尝试恢复",PowerFixUi.SettingIcon.OPEN,false,this::openGoogleApp);
+        ui.body(link,"无无线调试时无法确认系统服务连接。可先打开 Google；仍无反应可在系统应用信息中手动结束 Google 后重新打开。",5);
+        linkStatus=ui.feedback(link);updateGoogleLink();
+    }
+
+    private void updateGoogleLink(){
+        if(linkCheck==null||linkStatus==null)return;
+        GoogleLinkPolicy.State state=GoogleLinkCheck.latest();
+        boolean google=GoogleLinkCheck.selected(this);
+        linkCheck.setEnabled(google&&!GoogleLinkCheck.busy());
+        linkRecover.setEnabled(google&&state==GoogleLinkPolicy.State.DEAD&&!GoogleLinkCheck.busy());
+        if(GoogleLinkCheck.busy()){ui.show(linkStatus,"正在检查…",ui.secondary);return;}
+        if(!google){ui.show(linkStatus,"当前不是默认 Google 语音助理，未检查。",ui.secondary);return;}
+        switch(state){
+            case HEALTHY:ui.show(linkStatus,"Google 语音服务已连接。请实际长按电源键确认。",ui.success);break;
+            case DEAD:ui.show(linkStatus,"检测到系统语音服务连接已失效，可手动恢复。",ui.danger);break;
+            case WAITING:ui.show(linkStatus,"服务暂未连接，尚不能确认失联；不要强制重启，请稍后手动检查。",ui.secondary);break;
+            case RESTART_REQUESTED:ui.show(linkStatus,"已请求重新打开 Google；返回后请再次检查并实际长按。",ui.secondary);break;
+            default:ui.show(linkStatus,"未确认真实连接状态；检查需已配对且无线调试开启。",ui.secondary);
+        }
+    }
+
+    private void checkGoogleLink(boolean recover){
+        if(!GoogleLinkCheck.start(this,recover,false,()->{
+            if(!isDestroyed()&&!isFinishing())updateGoogleLink();
+        })){ui.show(linkStatus,"无法检查：请核对无线调试、配对、Google 默认助理及当前运行任务。",ui.secondary);return;}
+        updateGoogleLink();
+    }
+    private void confirmGoogleRecovery(){
+        if(GoogleLinkCheck.latest()!=GoogleLinkPolicy.State.DEAD){updateGoogleLink();return;}
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("恢复 Google 助理连接")
+            .setMessage("仅在再次核实 Google 语音服务仍失联时停止 Google 并重新打开。可能中断 Google 或 Gemini 正在进行的活动；其他应用、默认助理和权限不变。若正在使用 Google，请先取消。")
+            .setNegativeButton("取消",null).setPositiveButton("恢复一次",(d,w)->checkGoogleLink(true)).create();
+        dialog.show();dialog.getButton(AlertDialog.BUTTON_POSITIVE).setFilterTouchesWhenObscured(true);
+    }
+    private void openGoogleApp(){
+        if(!GoogleLinkCheck.selected(this))return;
+        Intent launch=getPackageManager().getLaunchIntentForPackage(PowerFixSettings.GOOGLE_PACKAGE);
+        if(launch!=null)try{startActivity(launch);return;}catch(ActivityNotFoundException|SecurityException ignored){}
+        openSystemPage(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.fromParts("package",PowerFixSettings.GOOGLE_PACKAGE,null)),"请在系统应用管理中打开 Google。");
     }
 
     private void buildWakeChecks() {
@@ -598,6 +646,7 @@ public final class BootActivity extends Activity {
     @Override
     protected void onPause() {
         resumed = false;
+        GoogleLinkCheck.cancelManualCheck();
         finishMotion();
         if(permissionReader!=null) {
             permissionReader.cancel();
@@ -631,6 +680,7 @@ public final class BootActivity extends Activity {
         if (isDestroyed() || voiceCard == null) {
             return;
         }
+        updateGoogleLink();
         if (voiceCard.getVisibility() == View.VISIBLE && voice.getVisibility() == View.VISIBLE) {
             voicePanel.refresh();
         }
