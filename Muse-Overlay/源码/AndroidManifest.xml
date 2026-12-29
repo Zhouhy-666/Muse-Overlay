@@ -1,0 +1,13 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="local.musebridge" android:versionName="2.7" android:versionCode="11">
+ <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35"/>
+ <application android:label="Muse 电源键" android:icon="@android:drawable/ic_btn_speak_now" android:allowBackup="false">
+  <activity android:name=".Setup" android:exported="true" android:label="Muse 电源键" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+   <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+  </activity>
+  <activity android:name=".Invoke" android:theme="@android:style/Theme.Translucent.NoTitleBar" android:excludeFromRecents="true" android:taskAffinity="local.musebridge.overlay" android:autoRemoveFromRecents="true" android:allowTaskReparenting="false" android:exported="true" android:launchMode="singleInstance">
+  </activity>
+  <service android:name=".Tile" android:exported="true" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE" android:icon="@android:drawable/ic_btn_speak_now" android:label="唤起 Muse">
+   <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE"/></intent-filter>
+  </service>
+ </application>
+</manifest>

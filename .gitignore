@@ -15,3 +15,5 @@ __pycache__/
 powerfix-tunnel.json
 *.credential.xml
 *.idsig.tmp
+
+Muse-Overlay/MuseBridge.apk
