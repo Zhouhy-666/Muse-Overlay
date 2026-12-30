@@ -13,6 +13,16 @@ public class Invoke extends Activity {
   getWindow().addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
   handler.postDelayed(this::finishAndRemoveTask,3200);
  }
+ @Override protected void onNewIntent(android.content.Intent i){
+  super.onNewIntent(i);
+  setIntent(i);
+  Log.i("MuseBridge","onNewIntent retry");
+  paused=false;
+  sent=false;
+  handler.removeCallbacksAndMessages(null);
+  handler.postDelayed(this::finishAndRemoveTask,3200);
+  getWindow().getDecorView().postOnAnimation(()->request(0));
+ }
  @Override public void onWindowFocusChanged(boolean focus){
   super.onWindowFocusChanged(focus);
   if(!focus || sent)return;

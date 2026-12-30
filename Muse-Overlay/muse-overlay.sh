@@ -5,8 +5,14 @@ running() {
   case "$id" in ''|*[!0-9]*) return 1;; esac
   [ "$id" -gt 1 ] && [ "$(ps -o ARGS -p "$id" | tail -1)" = "sh $p run" ]
 }
+apply_muse_policy() {
+  cmd deviceidle whitelist +com.facebook.aura >/dev/null 2>&1 || true
+  cmd activity set-standby-bucket --user 0 com.facebook.aura active >/dev/null 2>&1 || true
+  cmd appops set com.facebook.aura RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1 || true
+}
 case "$1" in
 start)
+  apply_muse_policy
   if running; then echo "已启动"; exit 0; fi
   setsid sh "$p" run </dev/null >/dev/null 2>&1 &
   sleep 1
@@ -46,7 +52,12 @@ trigger() {
       ;;
     *) return ;;
   esac
-  am start -f 0x10010000 -n local.musebridge/.Invoke
+  am start -f 0x10010000 -n local.musebridge/.Invoke >/dev/null
+  # If the voice session is still absent after 1.5 seconds, deliver one more
+  # launch intent. Invoke handles this as a fresh request without extra polling.
+  sleep 1.5
+  shown=$(dumpsys voiceinteraction | awk '$1=="mShown=true" {print "yes";exit}')
+  [ "$shown" = yes ] || am start -f 0x10010000 -n local.musebridge/.Invoke >/dev/null 2>&1
 }
 # Block indefinitely until KEY_POWER down. Only arm a timer during a press.
 # If Android closes the input stream, reopen it. No periodic polling.
@@ -55,7 +66,7 @@ getevent -qt "$dev" | while IFS= read -r line; do
   case "$line" in *"0001 0074 00000001") ;; *) continue;; esac
   # Ignore the sync packet. Cancel as soon as the power key is released.
   while :; do
-    IFS= read -r -t 0.42 line
+    IFS= read -r -t 0.25 line
     rc=$?
     if [ "$rc" -gt 128 ]; then trigger; break; fi
     [ "$rc" = 0 ] || break 2

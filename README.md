@@ -2,7 +2,7 @@
 
 在支持 Android `showAssist()` 的手机上，用实体电源键唤起系统默认的 Muse 语音助理浮窗。
 
-当前方案适配 OPPO Find X7（PHZ110，ColorOS 17）。它不需要 Root、Shizuku、无障碍权限、录音权限或联网权限。
+当前方案版本为 2.8，适配 OPPO Find X7（PHZ110，ColorOS 17）。它不需要 Root、Shizuku、无障碍权限、录音权限或联网权限。
 
 ## 功能
 
@@ -10,7 +10,8 @@
 - Muse 浮窗显示在当前应用上方，结束后返回原页面
 - 支持拔掉 USB 线后继续使用
 - 提供手机端设置页、快捷设置磁贴和恢复命令说明
-- 不修改系统全局省电策略，不常驻唤醒 Muse
+- 启动监听时会为 Muse 设置系统空闲白名单、活跃待机桶和后台运行策略
+- 不使用定时心跳，不常驻唤醒 Muse
 
 ## 安装
 
@@ -38,7 +39,7 @@ Muse-Overlay/管理电源键.command
 adb shell sh /data/local/tmp/muse-overlay.sh start
 ```
 
-看到 `已启动` 后可以拔掉 USB 线。查看状态：
+看到 `已启动` 后可以拔掉 USB 线。启动时脚本会重复应用 Muse 的后台策略。查看状态：
 
 ```sh
 adb shell sh /data/local/tmp/muse-overlay.sh status
@@ -73,9 +74,9 @@ adb shell sh /data/local/tmp/muse-overlay.sh start
 - 没有定时心跳，不会周期性启动 Muse，也不会制造预热闪屏
 - 空闲时不会调用 Muse，不申请联网、录音或无障碍权限
 - 监听进程空闲 CPU 占用很低，主要消耗是一个等待输入事件的 shell 进程
-- 真正触发时会短暂启动透明桥接 Activity，再请求系统显示 Muse 浮窗
+- 真正触发时会在约 250 ms 后启动透明桥接 Activity，再请求系统显示 Muse 浮窗。1.5 秒未检测到语音会话时会补发一次启动 Intent
 
-ColorOS 可能在 Muse 长时间未使用后对其语音会话服务执行 Fast Freeze。此时首次唤起可能额外延迟约 3 秒。当前免 Root 方案无法通过普通应用权限永久关闭这一系统冻结。
+ColorOS 可能在 Muse 长时间未使用后对其语音会话服务执行 Fast Freeze。此时首次唤起可能额外延迟约 3 秒。当前免 Root 方案无法通过普通应用权限永久关闭这一系统冻结。已执行过一次 `cmd package compile -m speed -f com.facebook.aura` AOT 编译，但实测仍会出现约 3 秒解冻延迟。
 
 ## 已知限制
 
